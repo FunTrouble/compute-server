@@ -1,0 +1,23 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Build and local artifacts
+build/
+dist/
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
