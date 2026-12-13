@@ -220,7 +220,7 @@
 - Проверен реальный HTTP/worker-сценарий: POST вернул `201` и UUID `c8da26dd-8862-4a22-b154-5d15efc268e4`, worker сохранил квадрат `121`, GET вернул `completed`; после `docker compose down && docker compose up -d` результат сохранился.
 - Не реализованы: регистрация/RBAC, лимиты, прогресс, сообщения, отмена, восстановление worker, UI и настоящие вычислительные модули. Следующий шаг — этап 3.
 
-**13.12.2026 / этап 3 / без commit.**
+**13.12.2026 / этап 3 / commit `a22c5b1`.**
 
 - Добавлены статусы `queued`, `running`, `completed`, `failed`, `cancelled`, `interrupted`, модель `TaskMessage`, nullable `Task.progress` и singleton `TaskAdmissionLock`; миграция [`backend/jobs/migrations/0003_stage3_queue_features.py`](backend/jobs/migrations/0003_stage3_queue_features.py).
 - Admission-проверка лимитов 20 глобально/5 на пользователя сериализуется `SELECT FOR UPDATE` на общей PostgreSQL-строке и выполняется в одной транзакции с Task + Procrastinate job; API возвращает `429`.
@@ -229,3 +229,4 @@
 - Реальная проверка Compose: `docker compose up -d --scale worker=2` поднял два worker с `concurrency=1`; два HTTP `progress_test` перекрывались (`started_at` 14:03:18.660/18.827, `finished_at` 14:03:20.038/20.161), сообщения и progress=100 вернулись через API. HTTP 6-й POST одного пользователя получил `429`, пять ожидающих POST отменены через API с `200`.
 - Реальная аварийная проверка: `SIGKILL` `compute-server-worker-1` оставил Task с progress=5 в `running`, второй worker завершил свою задачу и забрал третью из `todo`; после heartbeat timeout команда с `--confirm-worker-failure` перевела ровно потерянный job в `failed` (attempts=1) и Task в `interrupted`, сохранила progress=5, а две задачи живого worker завершились `completed`. Автоповтор не выполнялся; контейнер killed worker имел `Exited (137)`, затем Compose был восстановлен до двух работающих workers.
 - Контракты обновлены в [`backend/jobs/JOBS.md`](backend/jobs/JOBS.md), [`backend/computations/COMPUTATIONS.md`](backend/computations/COMPUTATIONS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md) и [`README.md`](README.md). Следующий этап — только после приёмки этапа 3: регистрация/RBAC (этап 4).
+- После финальной проверки пользователь выполнил `git push origin main`; локальный `HEAD` и tracking ref `origin/main` указывают на `a22c5b1`. Push из сессии Codex повторно не выполнялся из-за недоступного SSH-ключа.
