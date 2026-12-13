@@ -1,6 +1,6 @@
 # Архитектура compute-server
 
-**Состояние на 13.12.2026:** этапы 0–5 реализованы и проверены в контейнерах; GUI-сценарий отдельно не запущен из-за недоступности браузерного инструмента. Это модульный монолит Django + PostgreSQL + Procrastinate; UI не меняет очередь.
+**Состояние на 13.12.2026:** этап 6 завершён; UI-дефект resume-формы исправлен, контейнерные интеграционные, конкурентные, fault-injection и backup/restore проверки пройдены. Полный GUI-прогон ограничен недоступностью интегрированного браузерного инструмента; HTTP fallback выполнен. Это модульный монолит Django + PostgreSQL + Procrastinate; UI не меняет очередь.
 
 ```mermaid
 flowchart LR
@@ -62,6 +62,7 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 - Этап 4 завершён: registration, login/logout, роли и Django Admin проверены; серверная проверка владельца и активной учётной записи сохраняется.
 - Этап 5 реализован: браузерный UI для создания задачи, отображения `queued/running/completed/failed/cancelled/interrupted/timed_out`, progress, сообщений, partial result/checkpoint и кнопки resume только при серверно подтверждённом checkpoint.
-- Этап 6: расширенные интеграционные проверки, backup/restore и эксплуатационная стабилизация; не начинался.
+- Этап 6 завершён: 58 Django-тестов `OK`, live HTTP, два workers, лимиты, scheduler, restart, recovery и backup/restore проверены; GUI-инструмент остаётся ограничением.
+- Этап 6.1 согласован, но не начат: демонстрационные вычислительные модули и визуализация эволюции.
 
 **Связи:** [jobs](backend/jobs/JOBS.md) · [computations](backend/computations/COMPUTATIONS.md) · [ui](backend/ui/UI.md) · [infrastructure](infrastructure/INFRASTRUCTURE.md).

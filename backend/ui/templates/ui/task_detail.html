@@ -33,6 +33,7 @@
   </section>
 
   <section class="card action-card">
+    {% csrf_token %}
     <div id="cancel-block" {% if task.status != 'queued' %}hidden{% endif %}>
       <h2>Управление очередью</h2>
       <p class="muted">Ожидающую задачу можно отменить. Уже выполняющееся вычисление принудительно не останавливается.</p>
@@ -42,7 +43,6 @@
       <h2>Продолжить из checkpoint</h2>
       <p class="muted">Сервер подтвердил совместимость последнего checkpoint. Параметры и checkpoint изменить нельзя.</p>
       <form id="resume-form">
-        {% csrf_token %}
         {{ resume_form.as_p }}
         <button class="button primary" type="submit">Продолжить вычисление</button>
       </form>

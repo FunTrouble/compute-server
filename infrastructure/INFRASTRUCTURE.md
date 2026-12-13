@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 13.12.2026:** инфраструктура этапов 0–5 работает в Ubuntu VM и проверена контейнерными командами. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Docker Engine 29.10.1, Compose v5.8.1, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 13.12.2026:** инфраструктура этапов 0–6 проверена в Ubuntu VM. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers работают. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
@@ -28,6 +28,37 @@ curl --fail http://127.0.0.1:8000/health/
 
 `Task.status=timed_out` — доменный статус. После корректного возврата dispatcher внутренняя Procrastinate job получает `succeeded` и не retry-ится. Уже сохранённый checkpoint остаётся в PostgreSQL. Отказ worker — отдельный сценарий: timeout не доказывается одним heartbeat.
 
+## Backup и восстановление PostgreSQL
+
+Backup не заменяется постоянным volume. Сохраняйте custom dump во временном каталоге, не в репозитории:
+
+```bash
+backup_dir="$(mktemp -d)"
+backup_file="$backup_dir/compute-server-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db sh -c \
+  'pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  > "$backup_file"
+```
+
+Проверка восстановления выполняется только в отдельной временной базе:
+
+```bash
+restore_db="compute_server_restore_$(date +%s)"
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'createdb -U "$POSTGRES_USER" "$RESTORE_DB"'
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$RESTORE_DB"' \
+  < "$backup_file"
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'psql -At -U "$POSTGRES_USER" -d "$RESTORE_DB" -c \
+   "SELECT (SELECT count(*) FROM accounts_user), (SELECT count(*) FROM jobs_task), (SELECT count(*) FROM jobs_taskmessage), (SELECT count(*) FROM procrastinate_jobs);"'
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'dropdb -U "$POSTGRES_USER" "$RESTORE_DB"'
+rm -rf "$backup_dir"
+```
+
+До удаления временной базы нужно проверить пользователей, задачи и их статусы, `result`, `partial_result`, `checkpoint`, сообщения и записи `procrastinate_jobs`. Команды не выполняются поверх рабочей `POSTGRES_DB`.
+
 ## Адресный recovery
 
 Отсутствие heartbeat само по себе не доказывает остановку процесса. После внешнего подтверждения запускайте только адресный режим:
@@ -49,11 +80,12 @@ docker compose run --rm web python backend/manage.py recover_stalled_tasks \
 
 ## Проверки
 
-- [x] Docker daemon доступен без `sudo`: Engine 29.10.1, 2 CPU, около 4 ГБ RAM.
+- [x] Docker daemon доступен текущему пользователю без `sudo`: Engine 29.10.1, 2 CPU, около 4 ГБ RAM.
 - [x] Compose build, healthcheck, migrations, web и worker проходят.
 - [x] Два worker с `concurrency=1` выполняют задачи параллельно; reservation scheduler проверен на отдельных PostgreSQL-соединениях.
 - [x] Timeout останавливает child и освобождает worker; stale state сохраняется.
 - [x] Адресный recovery переводит только подтверждённую Task в `interrupted` без retry.
-- [ ] Backup/restore PostgreSQL в отдельном окружении — этап 6.
+- [x] Backup/restore PostgreSQL в отдельном окружении: dump восстановлен во временную БД, counts и checkpoint совпали.
+- [x] `manage.py check --deploy` и полный набор тестов выполнены. Deploy выдал четыре ожидаемых предупреждения для локального HTTP MVP: HSTS, SSL redirect, secure session cookie и secure CSRF cookie.
 
 **Связи:** [общая архитектура](../ARCHITECTURE.md) · [jobs](../backend/jobs/JOBS.md) · [computations](../backend/computations/COMPUTATIONS.md).

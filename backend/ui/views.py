@@ -107,7 +107,11 @@ def task_create(request: HttpRequest) -> HttpResponse:
 @active_login_required
 def task_page(request: HttpRequest, task_id) -> HttpResponse:
     task = get_object_or_404(Task, owner=request.user, id=task_id)
-    resume_form = ResumeForm() if _can_resume(task) else None
+    # Keep the form in the DOM even before the first checkpoint is saved.
+    # Polling can then reveal the server-confirmed resume action without
+    # having to create form controls dynamically in JavaScript.
+    resume_form = ResumeForm()
+    resume_available = _can_resume(task) and task.status in Task.TERMINAL_STATUSES
     task_json = {
         "id": str(task.id),
         "status": task.status,
@@ -115,7 +119,7 @@ def task_page(request: HttpRequest, task_id) -> HttpResponse:
         "time_limit_seconds": task.time_limit_seconds,
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
-        "can_resume": resume_form is not None and task.status in Task.TERMINAL_STATUSES,
+        "can_resume": resume_available,
     }
     return render(
         request,
@@ -124,6 +128,6 @@ def task_page(request: HttpRequest, task_id) -> HttpResponse:
             "task": task,
             "task_json": task_json,
             "resume_form": resume_form,
-            "resume_available": task_json["can_resume"],
+            "resume_available": resume_available,
         },
     )

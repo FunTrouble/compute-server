@@ -1,6 +1,6 @@
 # Многопользовательское вычислительное веб-приложение
 
-**Состояние на 13.12.2026:** этапы 0–5 реализованы и проверены в контейнерах; этап 5 добавляет браузерный UI на Django Templates, CSS и обычном JavaScript `fetch()`. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
+**Состояние на 13.12.2026:** этап 6 завершён с ограничением: интегрированный GUI-инструмент недоступен, поэтому расширенный сценарий подтверждён живыми HTTP-проверками; базовые регистрация, вход и `square` ранее подтверждены пользователем в реальном браузере Windows через SSH-туннель. Исправлена регрессия динамического resume-блока UI; полный контейнерный набор — 58 тестов, `OK`. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
 
 ## Назначение
 
@@ -112,6 +112,39 @@ docker compose run --rm web python backend/manage.py check
 
 Результат сохранён после `docker compose down && docker compose up -d`; постоянный volume не удаляется.
 
+## Backup и восстановление PostgreSQL (этап 6)
+
+Backup выполняется штатным `pg_dump` внутри контейнера `db` в custom-формате. Файл сохраняется только во временном каталоге за пределами репозитория и не должен добавляться в Git:
+
+```bash
+backup_dir="$(mktemp -d)"
+backup_file="$backup_dir/compute-server-$(date -u +%Y%m%dT%H%M%SZ).dump"
+docker compose exec -T db sh -c \
+  'pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+  > "$backup_file"
+```
+
+Восстановление проверяется только в отдельной временной базе; `POSTGRES_DB` рабочей базы не используется как цель `pg_restore`:
+
+```bash
+restore_db="compute_server_restore_$(date +%s)"
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'createdb -U "$POSTGRES_USER" "$RESTORE_DB"'
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$RESTORE_DB"' \
+  < "$backup_file"
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'psql -At -U "$POSTGRES_USER" -d "$RESTORE_DB" -c \
+   "SELECT (SELECT count(*) FROM accounts_user), (SELECT count(*) FROM jobs_task), (SELECT count(*) FROM jobs_taskmessage), (SELECT count(*) FROM procrastinate_jobs);"'
+docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
+  'dropdb -U "$POSTGRES_USER" "$RESTORE_DB"'
+rm -rf "$backup_dir"
+```
+
+Сравнивать нужно не только количество строк, но и выбранные пользователей, задачи, результаты, сообщения, checkpoints и записи `procrastinate_jobs`. Удаление временной БД в этой процедуре безопасно: постоянный `postgres_data` и рабочая БД не затрагиваются.
+
+Проверка этапа 6: custom dump размером 102484 байта восстановлен в отдельную БД; counts до и после совпали (`25|82|281|88`), checkpoint interrupted-задачи сохранился.
+
 ## Куда смотреть
 
 | Задача | Документ |
@@ -163,6 +196,8 @@ ssh -N -L 8000:127.0.0.1:8000 -p 2222 nastya@127.0.0.1
 **После MVP:** публичные готовые результаты и доступ Guest по секретному коду, публикация в интернете и HTTPS, принудительная отмена выполняющегося вычисления, реальные модули МКЭ, графики/видео/большие файлы, специализация работников и распределение по разным хостам.
 
 Этап 3.1 является частью согласованного MVP. За его пределами остаются публичные production-функции, реальные МКЭ-вычислители, большие файлы/графики и расширенная политика CPU/RAM.
+
+Этап 6.1 — следующий согласованный этап и пока не реализуется; его содержание зафиксировано в [`PLAN.md`](PLAN.md).
 
 ## Как передавать контекст в новый чат
 

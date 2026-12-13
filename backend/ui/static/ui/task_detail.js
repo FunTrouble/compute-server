@@ -23,7 +23,7 @@
 
   function updateBudget(task) {
     const section = document.getElementById("budget-section");
-    if (!task.time_limit_seconds) { section.hidden = true; return; }
+    if (task.time_limit_seconds === null || task.time_limit_seconds === undefined) { section.hidden = true; return; }
     section.hidden = false;
     let elapsed = 0;
     if (task.started_at) {
@@ -87,10 +87,11 @@
     if (!polling && !force) return;
     try {
       const [taskResponse, messagesResponse] = await Promise.all([fetch(page.dataset.detailUrl, { credentials: "same-origin" }), fetch(page.dataset.messagesUrl, { credentials: "same-origin" })]);
-      if (taskResponse.status === 401) { window.location.href = "/accounts/login/"; return; }
-      const task = await taskResponse.json();
-      const messages = await messagesResponse.json();
+      if (taskResponse.status === 401 || messagesResponse.status === 401) { window.location.href = "/accounts/login/"; return; }
+      const task = await taskResponse.json().catch(() => ({}));
       if (!taskResponse.ok) throw new Error(task.error || "Не удалось получить состояние задачи.");
+      const messages = await messagesResponse.json().catch(() => ({}));
+      if (!messagesResponse.ok) throw new Error(messages.error || "Не удалось получить историю сообщений.");
       updateTask(task);
       renderMessages(messages.messages || []);
     } catch (error) {
@@ -106,12 +107,13 @@
   }
 
   async function postAction(url, body, success) {
-    const csrf = page.querySelector("[name=csrfmiddlewaretoken]").value;
+    const csrfInput = page.querySelector("[name=csrfmiddlewaretoken]");
     const box = document.getElementById("action-error");
     box.hidden = true;
+    if (!csrfInput) { box.textContent = "Не удалось получить CSRF-токен."; box.hidden = false; return; }
     try {
-      const response = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRFToken": csrf }, body: JSON.stringify(body || {}) });
-      const data = await response.json();
+      const response = await fetch(url, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRFToken": csrfInput.value }, body: JSON.stringify(body || {}) });
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Операция не выполнена.");
       success(data);
     } catch (error) { box.textContent = error.message; box.hidden = false; }
@@ -120,7 +122,14 @@
   document.getElementById("cancel-button")?.addEventListener("click", () => postAction(page.dataset.cancelUrl, {}, () => refresh()));
   document.getElementById("resume-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const value = document.getElementById("id_time_limit_seconds").value.trim();
+    const input = document.getElementById("id_time_limit_seconds");
+    if (!input) {
+      const box = document.getElementById("action-error");
+      box.textContent = "Поле нового временного бюджета недоступно.";
+      box.hidden = false;
+      return;
+    }
+    const value = input.value.trim();
     postAction(page.dataset.resumeUrl, { time_limit_seconds: value === "" ? null : Number(value) }, (data) => { window.location.href = `/tasks/${data.id}/`; });
   });
   updateTask(initial);

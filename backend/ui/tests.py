@@ -93,6 +93,24 @@ class BrowserPagesTests(TestCase):
         self.assertEqual(api_response.status_code, 200)
         self.assertTrue(api_response.json()["can_resume"])
 
+    def test_detail_keeps_resume_controls_before_checkpoint_for_polling(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            task_type="progress_test",
+            module_version="1.0",
+            parameters={"steps": 4, "step_duration_ms": 10, "fail_at": None},
+            status=Task.Status.RUNNING,
+            progress=25,
+        )
+
+        response = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="resume-block" hidden')
+        self.assertContains(response, 'id="id_time_limit_seconds"')
+        self.assertContains(response, 'name="csrfmiddlewaretoken"')
+
     def test_other_users_task_has_no_browser_page(self):
         other = User.objects.create_user(
             username="another-browser-user", password="safe-password-123"
