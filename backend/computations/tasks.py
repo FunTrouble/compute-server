@@ -1,8 +1,10 @@
-"""Minimal computation used to verify the Procrastinate worker."""
+"""Procrastinate jobs for infrastructure and user computations."""
 
 import logging
 
 from procrastinate.contrib.django import app
+
+from .dispatcher import dispatch_task
 
 
 logger = logging.getLogger(__name__)
@@ -15,3 +17,10 @@ def square(value: int) -> dict[str, int]:
     result = value * value
     logger.info("test_square completed: value=%s square=%s", value, result)
     return {"value": value, "square": result}
+
+
+@app.task(queue="default", retry=False)
+def process_task(task_id: str) -> None:
+    """Execute a user Task; the queue payload contains only its UUID."""
+
+    dispatch_task(task_id)
