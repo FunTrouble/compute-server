@@ -6,14 +6,24 @@ from typing import Any, Callable, Protocol
 
 
 class ComputationReporter(Protocol):
-    """The only worker-to-computation channel for progress and messages."""
+    """The worker-to-computation channel for progress and saved state."""
 
-    def report(self, *, progress: int | None = None, message: str | None = None) -> bool:
+    def report(
+        self,
+        *,
+        progress: int | None = None,
+        message: str | None = None,
+        partial_result: Any = None,
+        checkpoint: Any = None,
+    ) -> bool:
         ...
 
 
-Handler = Callable[[dict[str, Any], ComputationReporter], dict[str, Any]]
+Handler = Callable[
+    [dict[str, Any], ComputationReporter, Any], dict[str, Any]
+]
 Validator = Callable[[dict[str, Any]], None]
+CheckpointValidator = Callable[[dict[str, Any], Any], None]
 
 
 @dataclass(frozen=True)
@@ -21,6 +31,8 @@ class Computation:
     version: str
     validate: Validator
     run: Handler
+    supports_resume: bool = False
+    validate_checkpoint: CheckpointValidator | None = None
 
 
 def _validate_square(parameters: dict[str, Any]) -> None:
@@ -32,7 +44,7 @@ def _validate_square(parameters: dict[str, Any]) -> None:
 
 
 def _run_square(
-    parameters: dict[str, Any], reporter: ComputationReporter
+    parameters: dict[str, Any], reporter: ComputationReporter, checkpoint: Any = None
 ) -> dict[str, Any]:
     _validate_square(parameters)
     value = parameters["value"]
@@ -68,26 +80,51 @@ def _validate_progress_test(parameters: dict[str, Any]) -> None:
 
 
 def _run_progress_test(
-    parameters: dict[str, Any], reporter: ComputationReporter
+    parameters: dict[str, Any], reporter: ComputationReporter, checkpoint: Any = None
 ) -> dict[str, Any]:
     _validate_progress_test(parameters)
     steps = parameters["steps"]
     duration = parameters["step_duration_ms"]
     fail_at = parameters["fail_at"]
-    for step in range(1, steps + 1):
+    start_step = 0
+    if checkpoint is not None:
+        _validate_progress_checkpoint(parameters, checkpoint)
+        start_step = checkpoint["step"]
+    for step in range(start_step + 1, steps + 1):
         if duration:
             time.sleep(duration / 1000)
         progress = round(step * 100 / steps)
-        reporter.report(progress=progress, message=f"Completed step {step}/{steps}.")
+        reporter.report(
+            progress=progress,
+            message=f"Completed step {step}/{steps}.",
+            partial_result={"completed_steps": step},
+            checkpoint={"version": "1.0", "step": step},
+        )
         if fail_at == step:
             raise RuntimeError(f"Controlled failure at step {step}.")
     return {"steps": steps, "completed": True}
 
 
+def _validate_progress_checkpoint(
+    parameters: dict[str, Any], checkpoint: Any
+) -> None:
+    if not isinstance(checkpoint, dict) or set(checkpoint) != {"version", "step"}:
+        raise ValueError("progress_test checkpoint has an invalid shape.")
+    if checkpoint["version"] != "1.0":
+        raise ValueError("progress_test checkpoint version is incompatible.")
+    step = checkpoint["step"]
+    if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= parameters["steps"]:
+        raise ValueError("progress_test checkpoint step is invalid.")
+
+
 REGISTRY: dict[str, Computation] = {
     "square": Computation(version="1.0", validate=_validate_square, run=_run_square),
     "progress_test": Computation(
-        version="1.0", validate=_validate_progress_test, run=_run_progress_test
+        version="1.0",
+        validate=_validate_progress_test,
+        run=_run_progress_test,
+        supports_resume=True,
+        validate_checkpoint=_validate_progress_checkpoint,
     ),
 }
 

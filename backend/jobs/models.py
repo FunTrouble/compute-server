@@ -17,6 +17,7 @@ class Task(models.Model):
         FAILED = "failed", "Failed"
         CANCELLED = "cancelled", "Cancelled"
         INTERRUPTED = "interrupted", "Interrupted"
+        TIMED_OUT = "timed_out", "Timed out"
 
     TERMINAL_STATUSES = frozenset(
         {
@@ -24,17 +25,24 @@ class Task(models.Model):
             Status.FAILED,
             Status.CANCELLED,
             Status.INTERRUPTED,
+            Status.TIMED_OUT,
         }
     )
     ALLOWED_TRANSITIONS = {
         Status.QUEUED: frozenset({Status.RUNNING, Status.CANCELLED}),
         Status.RUNNING: frozenset(
-            {Status.COMPLETED, Status.FAILED, Status.INTERRUPTED}
+            {
+                Status.COMPLETED,
+                Status.FAILED,
+                Status.INTERRUPTED,
+                Status.TIMED_OUT,
+            }
         ),
         Status.COMPLETED: frozenset(),
         Status.FAILED: frozenset(),
         Status.CANCELLED: frozenset(),
         Status.INTERRUPTED: frozenset(),
+        Status.TIMED_OUT: frozenset(),
     }
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -53,25 +61,47 @@ class Task(models.Model):
     )
     progress = models.PositiveSmallIntegerField(null=True, blank=True)
     result = models.JSONField(null=True, blank=True)
+    partial_result = models.JSONField(null=True, blank=True)
+    checkpoint = models.JSONField(null=True, blank=True)
+    checkpoint_updated_at = models.DateTimeField(null=True, blank=True)
     error = models.TextField(null=True, blank=True)
+    time_limit_seconds = models.PositiveIntegerField(null=True, blank=True)
+    overtake_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     # This is deliberately not a ForeignKey: the ID belongs to Procrastinate's
     # internal queue table and is only a correlation value for this MVP.
     queue_job_id = models.BigIntegerField(null=True, blank=True)
+    parent_task = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="resumed_tasks",
+    )
 
     class Meta:
         ordering = ("-created_at",)
         indexes = [
             models.Index(fields=("owner", "created_at")),
             models.Index(fields=("status",)),
+            models.Index(fields=("status", "created_at", "id")),
         ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(progress__isnull=True) | Q(progress__range=(0, 100)),
                 name="jobs_task_progress_0_100",
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(time_limit_seconds__isnull=True)
+                | Q(time_limit_seconds__gt=0),
+                name="jobs_task_time_limit_positive",
+            ),
+            models.CheckConstraint(
+                condition=Q(overtake_count__gte=0),
+                name="jobs_task_overtake_nonnegative",
+            ),
         ]
 
     def save(self, *args, **kwargs):

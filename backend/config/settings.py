@@ -140,3 +140,4 @@ MAX_UNFINISHED_TASKS = _positive_int_setting("MAX_UNFINISHED_TASKS", 20)
 MAX_UNFINISHED_TASKS_PER_USER = _positive_int_setting(
     "MAX_UNFINISHED_TASKS_PER_USER", 5
 )
+MAX_OVERTAKES = _positive_int_setting("MAX_OVERTAKES", 5)

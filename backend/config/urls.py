@@ -26,4 +26,9 @@ urlpatterns = [
         job_views.task_cancel,
         name="task-cancel",
     ),
+    path(
+        "api/tasks/<uuid:task_id>/resume/",
+        job_views.task_resume,
+        name="task-resume",
+    ),
 ]

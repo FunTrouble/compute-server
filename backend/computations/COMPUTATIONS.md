@@ -1,58 +1,55 @@
-# Модуль `computations`: вычислительные обработчики
+# Модуль `computations`: реестр и dispatcher
 
-**Состояние:** инфраструктурная job, реестр, dispatcher, reporter прогресса/сообщений и тестовый вычислитель реализованы и проверены на этапе 3.
+**Состояние на 13.12.2026:** `square`, `progress_test`, reporter, dispatcher, bounded-process timeout и resume-контракт реализованы и проверены на этапе 3.1. Настоящие научные алгоритмы не входят в MVP.
 
 ## Ответственность
 
-- Реестр `task_type → обработчик` (Python).
-- Общая функция dispatcher, которую вызывает Procrastinate worker по `task_id`.
-- Единый способ передачи параметров, промежуточных сообщений и результатов вычислений.
-- В будущем — адаптер отдельной Linux-программы на C++ / Python.
+- реестр типизированных вычислителей и версия модуля;
+- проверка JSON-параметров и checkpoint;
+- единый dispatcher, вызываемый Procrastinate job `process_task` по UUID;
+- `ComputationReporter` для прогресса, сообщений и последнего состояния;
+- управляемое выполнение задач с бюджетом и корректное завершение child process.
 
-**Не отвечает:** за владельца, права доступа и HTTP-запросы (`accounts`, `jobs`, `ui`).
+**Не отвечает:** за владельца, лимиты, HTTP и переходы Task — это [jobs](../jobs/JOBS.md).
 
-## Интерфейс для первого тестового Python-модуля
+## Контракт вычислителя
 
-Вход: `parameters` — JSON-совместимый словарь, результат — JSON-совместимый словарь. Обработчик получает единый `ComputationReporter` и вызывает `report(progress=..., message=...)`; worker-адаптер пишет данные в `Task` и `TaskMessage` только пока Task имеет статус `running`.
-
-Тестовый тип `progress_test` принимает `{"steps": int, "step_duration_ms": int, "fail_at": int|null}`. Он выполняет несколько шагов с контролируемой задержкой, сохраняет промежуточный прогресс/тексты и может завершиться контролируемой ошибкой.
-
-На этапе 1 действующая минимальная инфраструктурная job находится в [`backend/computations/tasks.py`](tasks.py):
+Регистрация описывает `version`, `validate(parameters)`, `run(parameters, reporter, checkpoint)`, `supports_resume` и, для resume, `validate_checkpoint(parameters, checkpoint)`. Все входы, события и результат должны быть JSON-совместимыми.
 
 ```python
-@app.task(queue="default", retry=False)
-def square(value: int) -> dict[str, int]:
-    result = value * value
-    logger.info("test_square completed: value=%s square=%s", value, result)
-    return {"value": value, "square": result}
+reporter.report(
+    progress=step_percent,
+    message="Completed step 2/10.",
+    partial_result={"completed_steps": 2},
+    checkpoint={"version": "1.0", "step": 2},
+)
 ```
 
-Для каждого модуля будет собственная валидация параметров; тип/параметры нельзя считать безопасными только потому, что JSON синтаксически корректен.
+`progress`/`message` можно передавать без state. Каждый успешный event атомарно заменяет `partial_result` и `checkpoint` Task; `checkpoint_updated_at` обновляется при checkpoint. Reporter возвращает `False`, если Task уже terminal (или была подтверждённо прервана); вычислитель не должен считать такое событие успешным. Worker отдельно сохраняет историю `TaskMessage`.
 
-Реестр [`backend/computations/registry.py`](registry.py) содержит типы `square` и `progress_test`, версию `1.0`, валидацию параметров и JSON-результаты. Новый тип добавляется в реестр без изменения API или очереди.
+Checkpoint — собственный формат зарегистрированного модуля, а не универсальный снимок Python-процесса. Resume допустим только после проверки версии, структуры и значений модулем. Один процент прогресса сам по себе не является восстановимым состоянием.
 
-## Dispatcher и работа с очередью
+## Зарегистрированные тестовые вычислители
 
-1. Procrastinate job `computations.tasks.process_task` получает **только** строку UUID `task_id`, не копию больших данных.
-2. Dispatcher загружает `Task`, проверяет, что её можно начать, выбирает обработчик по реестру.
-3. Вызывается обработчик с единым reporter-интерфейсом; прогресс/сообщения идут через worker-адаптер и сохраняются в PostgreSQL.
-4. По завершении результат JSON и статус сохраняются в `Task`; исключение вычислителя переводит задачу в `failed` и сохраняет ограниченный текст ошибки.
-5. Повторные и запоздавшие обновления недопустимы после терминального статуса; правила — в [jobs](../jobs/JOBS.md).
+- `square`, версия `1.0`: `{"value": integer}` → квадрат; сохранён для обратной совместимости, resume не поддерживает.
+- `progress_test`, версия `1.0`: `{"steps": 1..100, "step_duration_ms": 0..10000, "fail_at": integer|null}`. Каждый шаг сообщает progress/message, пишет `{version, step}` checkpoint и `{completed_steps}` partial result; `fail_at` воспроизводимо проверяет ошибку. При resume продолжает с `step + 1`, поэтому итог совпадает с непрерывным запуском.
 
-## Python/C++ и параллелизм
+## Dispatcher и timeout
 
-- Один worker обслуживает **одну** задачу одновременно; несколько workers запускаются через Compose (этап 3).
-- Для MVP достаточно тестового Python-обработчика. Это **не** доказательство ускорения CPU-bound Python на нескольких ядрах.
-- Реальные вычислители на C++ планируется запускать как отдельные процессы через адаптер, чтобы изолировать сбой вычисления от Django. Способ обмена (`stdin/stdout`, файлы и т. п.) **не выбран**.
-- Количество workers не ограничивает внутреннюю многопоточность C++; CPU/RAM-лимиты внешнего процесса — будущая задача.
-- Подключение нового модуля не должно требовать изменения кода очереди, авторизации или основных API.
-- Версию алгоритма нужно уметь записать в `Task.module_version`; конкретный формат версии не зафиксирован.
+Обычная задача выполняется в worker-потоке. Для `time_limit_seconds` dispatcher запускает тот же зарегистрированный обработчик в отдельном дочернем процессе, принимает только сериализованные reporter events и сравнивает monotonic deadline. При timeout процесс завершается через управляемую остановку, затем `kill` как fallback; `prctl(PR_SET_PDEATHSIG)` защищает дочерний процесс от переживания аварийного worker. После join/close ресурсов Task переводится в `timed_out`, а внутренняя queue job корректно завершается без retry.
+
+Измеряемая граница остановки включает частоту polling и задержку PostgreSQL/процесса; точность до миллисекунды не обещается. Уже сохранённый checkpoint не переписывается специальным событием timeout. Поздние events безопасны: jobs-адаптер проверяет `status=running`.
+
+## Procrastinate
+
+`computations.tasks.process_task` получает только строку UUID. Планировщик переопределяет `JobManager.fetch_job()` с PostgreSQL-атомарным резервированием; отдельной очереди нет. `square` infrastructure job остаётся обычной Procrastinate job.
 
 ## Критерии готовности
 
-- [x] В этапе 1 отдельная тестовая job выполняется из `enqueue_test`; worker выводит результат, а статус `succeeded` сохраняется в `procrastinate_jobs`.
-- [x] В этапе 2 dispatcher выбирает обработчик через единый реестр и сохраняет JSON-результат.
-- [x] В этапе 3 прогресс и сообщения записываются через единый адаптер.
-- [x] Неизвестный тип задачи и ошибка вычисления корректно обрабатываются.
+- [x] Реестр выбирает модуль по `task_type` и сохраняет `module_version`.
+- [x] `ComputationReporter` атомарно записывает progress, messages, partial result и checkpoint только для running Task.
+- [x] `square` совместим со старым контрактом.
+- [x] `progress_test` воспроизводимо проверяет успех, ошибку, timeout и resume.
+- [x] Timeout не оставляет фонового child process и не запускает retry.
 
 **Связи:** [jobs](../jobs/JOBS.md) · [infrastructure](../../infrastructure/INFRASTRUCTURE.md) · [общая архитектура](../../ARCHITECTURE.md).

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import threading
 import time
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from .services import (
     create_task,
     interrupt_task,
     report_task_event,
+    resume_task,
 )
 
 
@@ -500,6 +502,8 @@ class RecoveryTests(TransactionTestCase):
         call_command(
             "recover_stalled_tasks",
             "--confirm-worker-failure",
+            "--worker-id",
+            str(worker_id),
             "--seconds-since-heartbeat",
             "30",
         )
@@ -513,3 +517,238 @@ class RecoveryTests(TransactionTestCase):
             )
             self.assertEqual(cursor.fetchone(), ("failed", 1))
         self.assertFalse(complete_task(str(task.id), {"late": True}))
+
+    def test_explicit_job_id_does_not_race_with_live_worker(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+        )
+        from jobs.services import claim_task_for_execution
+
+        claim_task_for_execution(str(task.id))
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO procrastinate_workers (last_heartbeat) "
+                "VALUES (NOW()) RETURNING id"
+            )
+            worker_id = cursor.fetchone()[0]
+            cursor.execute(
+                "UPDATE procrastinate_jobs SET status = 'doing', worker_id = %s "
+                "WHERE id = %s",
+                [worker_id, task.queue_job_id],
+            )
+
+        call_command(
+            "recover_stalled_tasks",
+            "--confirm-worker-failure",
+            "--job-id",
+            str(task.queue_job_id),
+        )
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.RUNNING)
+
+
+class Stage31ApiAndStateTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="stage31-owner", password="password-123")
+        self.other = User.objects.create_user(username="stage31-other", password="password-123")
+        self.client.force_login(self.owner)
+
+    def post_task(self, payload):
+        return self.client.post(
+            reverse("task-collection"),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+    def test_time_limit_is_optional_and_validated(self):
+        response = self.post_task({"task_type": "square", "parameters": {"value": 2}})
+        self.assertEqual(response.status_code, 201)
+        task = Task.objects.get(id=response.json()["id"])
+        self.assertIsNone(task.time_limit_seconds)
+        self.assertIsNone(self.client.get(reverse("task-detail", kwargs={"task_id": task.id})).json()["time_limit_seconds"])
+        for value in (0, -1, True, "1"):
+            response = self.post_task(
+                {
+                    "task_type": "square",
+                    "parameters": {"value": 3},
+                    "time_limit_seconds": value,
+                }
+            )
+            self.assertEqual(response.status_code, 400)
+
+    def test_successful_report_replaces_checkpoint_and_partial_result_atomically(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.partial_result, {"completed_steps": 2})
+        self.assertEqual(task.checkpoint, {"version": "1.0", "step": 2})
+        self.assertIsNotNone(task.checkpoint_updated_at)
+        self.assertFalse(
+            report_task_event(
+                task_id=str(task.id),
+                checkpoint={"version": "1.0", "step": 1},
+                partial_result={"completed_steps": 1},
+            )
+        )
+        task.refresh_from_db()
+        self.assertEqual(task.checkpoint["step"], 2)
+
+    def test_timeout_keeps_last_checkpoint_and_rejects_late_updates(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 20, "step_duration_ms": 100, "fail_at": None},
+            time_limit_seconds=2,
+        )
+        started = time.monotonic()
+        dispatch_task(str(task.id))
+        elapsed = time.monotonic() - started
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.TIMED_OUT)
+        self.assertIsNotNone(task.finished_at)
+        self.assertLess(elapsed, 4.0)
+        self.assertIsNotNone(task.checkpoint)
+        checkpoint = task.checkpoint
+        self.assertFalse(report_task_event(task_id=str(task.id), progress=100, message="late"))
+        self.assertFalse(complete_task(str(task.id), {"late": True}))
+        task.refresh_from_db()
+        self.assertEqual(task.checkpoint, checkpoint)
+        self.assertEqual(task.status, Task.Status.TIMED_OUT)
+
+    def test_resume_uses_only_owned_compatible_checkpoint(self):
+        uninterrupted = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 3, "step_duration_ms": 0, "fail_at": None},
+        )
+        dispatch_task(str(uninterrupted.id))
+        uninterrupted.refresh_from_db()
+
+        parent = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 3, "step_duration_ms": 0, "fail_at": 2},
+        )
+        dispatch_task(str(parent.id))
+        parent.refresh_from_db()
+        resumed = resume_task(parent=parent, owner=self.owner, time_limit_seconds=None)
+        self.assertEqual(resumed.parent_task_id, parent.id)
+        self.assertEqual(resumed.checkpoint, parent.checkpoint)
+        dispatch_task(str(resumed.id))
+        resumed.refresh_from_db()
+        self.assertEqual(resumed.status, Task.Status.COMPLETED)
+        self.assertEqual(resumed.result, uninterrupted.result)
+        parent.refresh_from_db()
+        self.assertEqual(parent.status, Task.Status.FAILED)
+
+        self.client.force_login(self.other)
+        response = self.client.post(
+            reverse("task-resume", kwargs={"task_id": parent.id}),
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_square_does_not_claim_to_support_resume(self):
+        task = create_task(owner=self.owner, task_type="square", parameters={"value": 4})
+        dispatch_task(str(task.id))
+        response = self.client.post(
+            reverse("task-resume", kwargs={"task_id": task.id}),
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 409)
+
+
+class SchedulerReservationTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="scheduler-owner", password="password-123")
+
+    def _fetch(self, worker_id=None):
+        from procrastinate.contrib.django import app
+        from jobs.queue import PriorityJobManager
+
+        async def fetch_one():
+            connector = app.connector.get_worker_connector()
+            manager = PriorityJobManager(connector=connector)
+            await connector.open_async()
+            registered_id = await manager.register_worker()
+            try:
+                job = await manager.fetch_job(queues=["default"], worker_id=registered_id)
+                return registered_id, job
+            except Exception:
+                await manager.unregister_worker(registered_id)
+                raise
+
+        return asyncio.run(fetch_one())
+
+    def _progress_task(self, budget):
+        return create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 1, "step_duration_ms": 0, "fail_at": None},
+            time_limit_seconds=budget,
+        )
+
+    def test_shorter_budget_overtakes_older_task_and_fifo_is_deterministic(self):
+        older = self._progress_task(100)
+        short = self._progress_task(1)
+        later_short = self._progress_task(1)
+        worker_id, job = self._fetch()
+        self.assertEqual(job.id, short.queue_job_id)
+        older.refresh_from_db()
+        self.assertEqual(older.overtake_count, 1)
+        _, second_job = self._fetch()
+        self.assertEqual(second_job.id, later_short.queue_job_id)
+        # Keep the explicitly registered worker rows from affecting later tests.
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_workers WHERE id = %s", [worker_id])
+
+    @override_settings(MAX_OVERTAKES=5, MAX_UNFINISHED_TASKS_PER_USER=100)
+    def test_protected_task_prevents_sixth_overtake(self):
+        older = self._progress_task(100)
+        shorts = [self._progress_task(1) for _ in range(6)]
+        worker_id, _ = self._fetch()
+        for short in shorts[:4]:
+            short.refresh_from_db()
+        for _ in range(4):
+            self._fetch()
+        older.refresh_from_db()
+        self.assertEqual(older.overtake_count, 5)
+        _, protected_job = self._fetch()
+        self.assertEqual(protected_job.id, older.queue_job_id)
+        older.refresh_from_db()
+        self.assertEqual(older.overtake_count, 5)
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM procrastinate_workers WHERE id IS NOT NULL")
+
+    def test_two_separate_worker_connections_reserve_distinct_tasks(self):
+        tasks = [self._progress_task(1), self._progress_task(2)]
+        barrier = threading.Barrier(2)
+        results = []
+
+        def reserve():
+            connections.close_all()
+            barrier.wait()
+            results.append(self._fetch()[1].id)
+            connections.close_all()
+
+        threads = [threading.Thread(target=reserve) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(
+            set(results),
+            {tasks[0].queue_job_id, tasks[1].queue_job_id},
+            msg=f"results={results}, expected={[task.queue_job_id for task in tasks]}",
+        )

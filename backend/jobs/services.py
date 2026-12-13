@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from django.conf import settings
@@ -23,10 +24,42 @@ class TaskCancellationError(Exception):
     """A queued task could not be cancelled."""
 
 
+class TaskResumeError(Exception):
+    """A task cannot be resumed from its saved computation state."""
+
+
 UNFINISHED_STATUSES = (Task.Status.QUEUED, Task.Status.RUNNING)
 
 
-def create_task(*, owner: Any, task_type: str, parameters: dict[str, Any]) -> Task:
+UNSET = object()
+
+
+def validate_time_limit(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("time_limit_seconds must be a positive integer or null.")
+    return value
+
+
+def _validate_json_value(value: Any, field_name: str) -> None:
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must contain JSON-compatible data.") from exc
+
+
+def create_task(
+    *,
+    owner: Any,
+    task_type: str,
+    parameters: dict[str, Any],
+    time_limit_seconds: int | None = None,
+    parent_task: Task | None = None,
+    checkpoint: Any = None,
+    partial_result: Any = None,
+    checkpoint_updated_at=None,
+) -> Task:
     """Create a Task and its Procrastinate job in one PostgreSQL transaction.
 
     Procrastinate 3.12 documents ``connection=`` for atomic deferral. Passing
@@ -37,6 +70,13 @@ def create_task(*, owner: Any, task_type: str, parameters: dict[str, Any]) -> Ta
     computation = get_computation(task_type)
     if computation is None:
         raise TaskCreationError("Unknown task type.")
+    try:
+        time_limit_seconds = validate_time_limit(time_limit_seconds)
+        _validate_json_value(parameters, "parameters")
+        _validate_json_value(checkpoint, "checkpoint")
+        _validate_json_value(partial_result, "partial_result")
+    except ValueError as exc:
+        raise TaskCreationError(str(exc)) from exc
 
     with transaction.atomic():
         # This singleton row is the serialization point for all admissions. A
@@ -63,6 +103,11 @@ def create_task(*, owner: Any, task_type: str, parameters: dict[str, Any]) -> Ta
             task_type=task_type,
             module_version=computation.version,
             parameters=parameters,
+            time_limit_seconds=time_limit_seconds,
+            parent_task=parent_task,
+            checkpoint=checkpoint,
+            partial_result=partial_result,
+            checkpoint_updated_at=checkpoint_updated_at,
         )
 
         connection.ensure_connection()
@@ -84,29 +129,47 @@ def create_task(*, owner: Any, task_type: str, parameters: dict[str, Any]) -> Ta
 
 
 def claim_task_for_execution(task_id: str) -> Task | None:
-    """Atomically transition one queued task to running."""
+    """Return a reserved task, or reserve it for direct/in-process execution.
+
+    The real Procrastinate path reserves the task in its atomic fetch query.
+    This queued-to-running fallback keeps direct dispatcher tests and explicit
+    recovery scenarios safe without weakening the worker reservation path.
+    """
 
     with transaction.atomic():
         task = Task.objects.select_for_update().filter(id=task_id).first()
-        if task is None or task.status != Task.Status.QUEUED:
+        if task is None or task.status not in {
+            Task.Status.QUEUED,
+            Task.Status.RUNNING,
+        }:
             return None
-        task.status = Task.Status.RUNNING
-        task.started_at = timezone.now()
-        task.save(update_fields=("status", "started_at"))
+        if task.status == Task.Status.QUEUED:
+            task.status = Task.Status.RUNNING
+            task.started_at = timezone.now()
+            task.save(update_fields=("status", "started_at"))
         return task
 
 
 def report_task_event(
-    *, task_id: str, progress: int | None = None, message: str | None = None
+    *,
+    task_id: str,
+    progress: int | None = None,
+    message: str | None = None,
+    partial_result: Any = UNSET,
+    checkpoint: Any = UNSET,
 ) -> bool:
-    """Persist a progress/message event only while the task is running."""
+    """Atomically persist the newest computation event while task is running."""
 
     if progress is not None and not 0 <= progress <= 100:
         raise ValueError("progress must be between 0 and 100")
     if message is not None and not message:
         raise ValueError("message must not be empty")
-    if progress is None and message is None:
-        raise ValueError("progress or message is required")
+    if progress is None and message is None and partial_result is UNSET and checkpoint is UNSET:
+        raise ValueError("progress, message, partial_result or checkpoint is required")
+    if partial_result is not UNSET:
+        _validate_json_value(partial_result, "partial_result")
+    if checkpoint is not UNSET:
+        _validate_json_value(checkpoint, "checkpoint")
 
     with transaction.atomic():
         task = Task.objects.select_for_update().filter(id=task_id).first()
@@ -114,7 +177,18 @@ def report_task_event(
             return False
         if progress is not None:
             task.progress = progress
-            task.save(update_fields=("progress",))
+        update_fields = []
+        if progress is not None:
+            update_fields.append("progress")
+        if partial_result is not UNSET:
+            task.partial_result = partial_result
+            update_fields.append("partial_result")
+        if checkpoint is not UNSET:
+            task.checkpoint = checkpoint
+            task.checkpoint_updated_at = timezone.now()
+            update_fields.extend(("checkpoint", "checkpoint_updated_at"))
+        if update_fields:
+            task.save(update_fields=tuple(update_fields))
         if message is not None:
             TaskMessage.objects.create(
                 task=task,
@@ -149,6 +223,17 @@ def fail_task(task_id: str, error: str) -> bool:
     )
 
 
+def timeout_task(task_id: str, error: str | None = None) -> bool:
+    """Mark a running task timed out without touching its saved state."""
+
+    values = {"status": Task.Status.TIMED_OUT, "finished_at": timezone.now()}
+    if error:
+        values["error"] = error[:4000]
+    return bool(
+        Task.objects.filter(id=task_id, status=Task.Status.RUNNING).update(**values)
+    )
+
+
 def interrupt_task(task_id: str, error: str) -> bool:
     """Mark a confirmed lost execution as interrupted, idempotently."""
 
@@ -167,6 +252,8 @@ def cancel_queued_task(*, task_id: str, owner: Any) -> Task:
     """Cancel a queued task and its todo job in one database transaction."""
 
     with transaction.atomic():
+        TaskAdmissionLock.objects.get_or_create(pk=1)
+        TaskAdmissionLock.objects.select_for_update().get(pk=1)
         task = (
             Task.objects.select_for_update()
             .filter(id=task_id, owner=owner)
@@ -200,7 +287,14 @@ def cancel_queued_task(*, task_id: str, owner: Any) -> Task:
         return task
 
 
-def reconcile_interrupted_task(*, task_id: str, job_id: int, error: str) -> bool:
+def reconcile_interrupted_task(
+    *,
+    task_id: str,
+    job_id: int,
+    error: str,
+    expected_worker_id: int | None = None,
+    stalled_seconds: float | None = None,
+) -> bool:
     """Reconcile a confirmed lost job and preserve a safe Task terminal state.
 
     A worker can die after Procrastinate changes ``todo`` to ``doing`` but
@@ -218,6 +312,32 @@ def reconcile_interrupted_task(*, task_id: str, job_id: int, error: str) -> bool
         raw_connection = connection.connection
         if raw_connection is None:  # pragma: no cover
             raise TaskCreationError("Database connection is unavailable.")
+        with raw_connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT status, task_name, worker_id "
+                "FROM procrastinate_jobs WHERE id = %s FOR UPDATE",
+                [job_id],
+            )
+            queue_row = cursor.fetchone()
+        if queue_row is None or task.queue_job_id != job_id:
+            return False
+        if queue_row[0] != "doing" or queue_row[1] != "computations.tasks.process_task":
+            return False
+        if expected_worker_id is not None and queue_row[2] != expected_worker_id:
+            return False
+        if expected_worker_id is not None and stalled_seconds is not None:
+            with raw_connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT last_heartbeat FROM procrastinate_workers "
+                    "WHERE id = %s FOR SHARE",
+                    [expected_worker_id],
+                )
+                worker_row = cursor.fetchone()
+            if worker_row is not None:
+                cursor_time = timezone.now()
+                heartbeat_age = (cursor_time - worker_row[0]).total_seconds()
+                if heartbeat_age <= stalled_seconds:
+                    return False
         try:
             finish_process_task(job_id=job_id, connection=raw_connection)
         except Exception as exc:
@@ -235,3 +355,39 @@ def reconcile_interrupted_task(*, task_id: str, job_id: int, error: str) -> bool
         task.finished_at = timezone.now()
         task.save(update_fields=("status", "error", "finished_at"))
     return True
+
+
+def resume_task(*, parent: Task, owner: Any, time_limit_seconds: int | None) -> Task:
+    """Create a fresh queued task from a validated, module-owned checkpoint."""
+
+    if parent.owner_id != owner.id:
+        raise TaskResumeError("Task not found.")
+    if parent.status not in Task.TERMINAL_STATUSES:
+        raise TaskResumeError("Only a terminal task can be resumed.")
+    computation = get_computation(parent.task_type)
+    if (
+        computation is None
+        or not computation.supports_resume
+        or parent.module_version != computation.version
+        or parent.checkpoint is None
+        or computation.validate_checkpoint is None
+    ):
+        raise TaskResumeError("This task has no compatible resumable checkpoint.")
+    try:
+        computation.validate_checkpoint(parent.parameters, parent.checkpoint)
+        time_limit_seconds = validate_time_limit(time_limit_seconds)
+        _validate_json_value(parent.checkpoint, "checkpoint")
+        _validate_json_value(parent.partial_result, "partial_result")
+    except ValueError as exc:
+        raise TaskResumeError(str(exc)) from exc
+
+    return create_task(
+        owner=owner,
+        task_type=parent.task_type,
+        parameters=parent.parameters,
+        time_limit_seconds=time_limit_seconds,
+        parent_task=parent,
+        checkpoint=parent.checkpoint,
+        partial_result=parent.partial_result,
+        checkpoint_updated_at=parent.checkpoint_updated_at or timezone.now(),
+    )
