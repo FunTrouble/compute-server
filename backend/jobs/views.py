@@ -23,7 +23,7 @@ from .services import (
 
 
 def _authentication_required(request):
-    if not request.user.is_authenticated:
+    if not request.user.is_authenticated or not request.user.is_active:
         return JsonResponse({"error": "Authentication required."}, status=401)
     return None
 

@@ -4,6 +4,7 @@ from django.contrib import admin
 from django.http import HttpResponse
 from django.urls import path
 
+from accounts import views as account_views
 from jobs import views as job_views
 
 
@@ -14,6 +15,9 @@ def health(request):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("health/", health),
+    path("accounts/register/", account_views.RegisterView.as_view(), name="register"),
+    path("accounts/login/", account_views.LoginView.as_view(), name="login"),
+    path("accounts/logout/", account_views.LogoutView.as_view(), name="logout"),
     path("api/tasks/", job_views.task_collection, name="task-collection"),
     path("api/tasks/<uuid:task_id>/", job_views.task_detail, name="task-detail"),
     path(

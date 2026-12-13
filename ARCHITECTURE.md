@@ -1,6 +1,6 @@
 # Архитектура compute-server
 
-**Состояние на 13.12.2026:** этапы 0–3.1 приняты и проверены в контейнерах. Это модульный монолит Django + PostgreSQL + Procrastinate; этапы 4–5 добавят аккаунты/RBAC и браузерные страницы, но не меняют очередь.
+**Состояние на 13.12.2026:** этапы 0–4 приняты и проверены в контейнерах. Это модульный монолит Django + PostgreSQL + Procrastinate; этап 5 добавит браузерные страницы и не меняет очередь.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ PostgreSQL хранит и предметные таблицы, и внутре�
 
 | Модуль | Ответственность |
 |---|---|
-| `accounts` | модель пользователя и будущие authentication/RBAC |
+| `accounts` | `User`, сессии, регистрация, роли Groups/Permissions и ограниченный Django Admin |
 | `jobs` | Task, TaskMessage, лимиты, scheduler, lifecycle, API, recovery |
 | `computations` | registry, reporter, dispatcher, тестовые вычислители |
 | `ui` | будущие templates, forms, polling; worker/DB напрямую недоступны |
@@ -44,6 +44,12 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 Общий lock сериализует решения, поэтому второй worker не может совершить шестой обгон по устаревшему счётчику. Стандартный `super().fetch_job()` не используется для `process_task`; штатная SQL-функция Procrastinate вызывается только для инфраструктурных jobs, если пользовательских jobs нет. Отмена берёт lock перед проверкой и отменой todo job. Scheduler не создаёт вторую очередь и не меняет архитектурный B1.
 
+## Аутентификация, RBAC и границы владельца
+
+Регистрация и login используют стандартные Django `UserCreationForm`, `AuthenticationForm`, `LoginView` и `LogoutView`; сессия хранится стандартным middleware. `/accounts/logout/` принимает только POST с CSRF. Новый пользователь получает группу `User`; роль `Admin` назначается только ограниченной формой Django Admin и синхронизируется с `is_staff`. Технический superuser создаётся только `createsuperuser`.
+
+`Guest` не имеет доступа к приватному API. Все маршруты задач требуют активную сессию и после этого фильтруют данные по `Task.owner`; `Admin` не получает обход владельца. Django Admin скрывает superuser-ов от обычного Admin, исключает произвольные permissions и Group admin, запрещает изменение собственной записи и удаление пользователей.
+
 ## Состояние и timeout
 
 `Task.partial_result` и `Task.checkpoint` — последнее JSON-состояние без истории; `checkpoint_updated_at` отражает успешную запись; `parent_task` связывает только новую задачу resume с родителем. Checkpoint принадлежит вычислителю, проверяется его version/validator и не принимается от пользователя.
@@ -54,7 +60,7 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 ## Следующие этапы
 
-- Этап 4: registration, login/logout, роли и Django Admin; серверная проверка владельца сохраняется.
+- Этап 4 завершён: registration, login/logout, роли и Django Admin проверены; серверная проверка владельца и активной учётной записи сохраняется.
 - Этап 5: браузерный UI для создания задачи, отображения `queued/running/completed/failed/cancelled/interrupted/timed_out`, progress, сообщений, partial result/checkpoint и кнопки resume только при доступном checkpoint.
 - Этап 6: расширенные интеграционные проверки, backup/restore и эксплуатационная стабилизация.
 

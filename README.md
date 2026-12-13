@@ -1,6 +1,6 @@
 # Многопользовательское вычислительное веб-приложение
 
-**Состояние на 13.12.2026:** этапы 0–3.1 реализованы в MVP и проверены в контейнерах. Этап 3.1 добавляет временной бюджет, строгий PostgreSQL scheduler с `MAX_OVERTAKES=5`, timeout с фактической остановкой, partial result/checkpoint, resume и адресный recovery. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
+**Состояние на 13.12.2026:** этапы 0–4 реализованы в MVP и проверены в контейнерах. Этап 4 добавляет регистрацию, стандартные Django-сессии, User/Admin/Guest, безопасный Django Admin и активную проверку учётной записи в API. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
 
 ## Назначение
 
@@ -26,7 +26,7 @@
 - Согласованные зависимости из [`requirements.in`](requirements.in) установлены в чистом контейнере; [`requirements.txt`](requirements.txt) воспроизводимо устанавливается, `pip check` и импорты Django, Procrastinate и psycopg успешны.
 - Созданы минимальный проект `backend/config`, приложение `backend/accounts`, модель `accounts.User` и первая миграция; контейнерные проверки Django завершились без замечаний.
 
-Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются. Реализованы тестовые вычислители `square` и `progress_test`; регистрация/RBAC и UI относятся к следующим этапам, настоящие вычислительные модули не входят в MVP.
+Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются. Реализованы тестовые вычислители `square` и `progress_test`; полный интерфейс управления вычислениями относится к этапу 5, настоящие вычислительные модули не входят в MVP.
 
 ## Запуск локальной инфраструктуры этапа 1
 
@@ -73,7 +73,7 @@ docker compose exec db psql -U compute_server -d compute_server \
 
 ## JSON API этапов 2–3.1
 
-Регистрация и login endpoints появятся на этапе 4. Пока API использует стандартную Django-сессию; в автоматизированных проверках пользователь создаётся через ORM и авторизуется `Client.force_login()`. CSRF для POST остаётся включённым.
+API использует стандартную Django-сессию и требует активную учётную запись; CSRF для POST остаётся включённым. Маршруты регистрации и auth: `/accounts/register/`, `/accounts/login/`, POST-only `/accounts/logout/`. Минимальные auth-шаблоны готовы, полный интерфейс задач остаётся этапом 5.
 
 Поддержанные типы вычислений — `square`, параметры `{"value": <integer>}`, и `progress_test`, параметры `{"steps": <1..100>, "step_duration_ms": <0..10000>, "fail_at": <integer|null>}`. В POST можно добавить `"time_limit_seconds": <positive integer|null>`; отсутствие поля сохраняет неограниченное выполнение:
 
@@ -105,6 +105,7 @@ docker compose run --rm web python backend/manage.py recover_stalled_tasks \
 
 ```bash
 docker compose run --rm web python backend/manage.py test jobs -v 2 --noinput
+docker compose run --rm web python backend/manage.py test accounts jobs -v 1 --noinput
 docker compose run --rm web python backend/manage.py makemigrations --check --dry-run
 docker compose run --rm web python backend/manage.py check
 ```
@@ -124,6 +125,24 @@ docker compose run --rm web python backend/manage.py check
 | VirtualBox, SSH, Docker Compose, PostgreSQL, workers, секреты | [infrastructure/INFRASTRUCTURE.md](infrastructure/INFRASTRUCTURE.md) |
 
 Подпапки `backend/...` содержат документацию модулей и постепенно создаваемый исходный код. Минимальный каркас Django и приложение `accounts` созданы на подэтапе 1.2; техническая тестовая job этапа 1 находится в `backend/computations/tasks.py`. `ui` — логическая область; выделять её в отдельное Django-приложение необязательно.
+
+## Регистрация и доступ (этап 4)
+
+Регистрация принимает `username`, пароль и подтверждение пароля, а также необязательный `email`. Используются `UserCreationForm`, стандартные валидаторы паролей и уникальность `username`; email не подтверждается, восстановление пароля по email не реализовано. Новый пользователь получает только группу `User`, `is_staff=False` и `is_superuser=False`.
+
+| Роль | Доступ |
+|---|---|
+| Guest | публичные маршруты; нет задач и вычислений |
+| User | собственные задачи, сообщения, cancel и resume |
+| Admin | те же задачи только у себя плюс управление обычными пользователями в Django Admin |
+
+Все API задач проверяют активность сессии и владельца. Django Admin не даёт обычному Admin менять себя или технического superuser-а, назначать произвольные permissions, управлять паролем superuser-а или удалять пользователей. Технический superuser создаётся стандартной командой:
+
+```bash
+docker compose run --rm web python backend/manage.py createsuperuser
+```
+
+Результаты проверок RBAC и ограничения описаны в [`backend/accounts/ACCOUNTS.md`](backend/accounts/ACCOUNTS.md).
 
 ## Границы MVP
 
