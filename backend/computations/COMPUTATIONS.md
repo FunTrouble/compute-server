@@ -1,6 +1,6 @@
 # Модуль `computations`: вычислительные обработчики
 
-**Состояние:** план; код и настоящие алгоритмы ещё не реализованы. **Этапы:** 1 (тестовый job для инфраструктуры), 2 (реестр/dispatcher), 3 (прогресс).
+**Состояние:** инфраструктурная тестовая job реализована; реестр, dispatcher и настоящие алгоритмы ещё не реализованы. **Этапы:** 1 (тестовый job для инфраструктуры), 2 (реестр/dispatcher), 3 (прогресс).
 
 ## Ответственность
 
@@ -15,14 +15,14 @@
 
 Вход: `parameters` — JSON-совместимый словарь, результат — JSON-совместимый словарь. Процент и сообщение необязательны, передаются через callback/worker-адаптер, который пишет в `Task` и `TaskMessage`.
 
-Пример **эскиза**, а не действующего кода:
+На этапе 1 действующая минимальная job находится в [`backend/computations/tasks.py`](tasks.py):
 
 ```python
-def test_computation(parameters: dict, report_progress) -> dict:
-    report_progress(10, "Начата обработка")
-    x = parameters["value"]
-    report_progress(100, "Готово")
-    return {"value": x, "square": x * x}
+@app.task(queue="default", retry=False)
+def square(value: int) -> dict[str, int]:
+    result = value * value
+    logger.info("test_square completed: value=%s square=%s", value, result)
+    return {"value": value, "square": result}
 ```
 
 Для каждого модуля будет собственная валидация параметров; тип/параметры нельзя считать безопасными только потому, что JSON синтаксически корректен.
@@ -46,7 +46,7 @@ def test_computation(parameters: dict, report_progress) -> dict:
 
 ## Критерии готовности
 
-- [ ] В этапе 1 отдельная тестовая job выполняется из management command.
+- [x] В этапе 1 отдельная тестовая job выполняется из `enqueue_test`; worker выводит результат, а статус `succeeded` сохраняется в `procrastinate_jobs`.
 - [ ] В этапе 2 диспетчер выбирает обработчик через единый реестр и сохраняет JSON-результат.
 - [ ] В этапе 3 прогресс и сообщения записываются через единый адаптер.
 - [ ] Неизвестный тип задачи и ошибка вычисления корректно обрабатываются.

@@ -26,6 +26,9 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "config",
+    "computations",
+    "procrastinate.contrib.django",
     "accounts.apps.AccountsConfig",
 ]
 
@@ -93,3 +96,29 @@ STATIC_URL = "static/"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 AUTH_USER_MODEL = "accounts.User"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+        },
+    },
+    "loggers": {
+        "computations.tasks": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
+}
+
+# The task module is imported explicitly because it lives in the technical
+# Django config package and is not a standalone business application yet.
+PROCRASTINATE_IMPORT_PATHS = ["computations.tasks"]
+PROCRASTINATE_WORKER_DEFAULTS = {
+    "queues": ["default"],
+    "concurrency": 1,
+    "wait": True,
+}

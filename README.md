@@ -1,6 +1,6 @@
 # Многопользовательское вычислительное веб-приложение
 
-**Состояние на 01.12.2026:** этап 0 завершён по подтверждённым критериям среды и Git; подэтапы 1.1 и 1.2 каркаса Django завершены. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`. По историческим результатам проверки этапа 0 выполнены `git push` и `git pull`. PostgreSQL ещё не запускался, миграции не применялись, интеграция приложения с базой и фоновые задачи ещё не проверены.
+**Состояние на 13.12.2026:** этап 0 и этап 1 завершены по подтверждённым критериям; этап 1.1–1.2 подготовили зависимости и каркас Django, этап 1.3–1.7 проверили Docker, PostgreSQL, Procrastinate и тестовую job. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`. По историческим результатам проверки этапа 0 выполнены `git push` и `git pull`.
 
 ## Назначение
 
@@ -26,7 +26,41 @@
 - Согласованные зависимости из [`requirements.in`](requirements.in) установлены в чистом контейнере; [`requirements.txt`](requirements.txt) воспроизводимо устанавливается, `pip check` и импорты Django, Procrastinate и psycopg успешны.
 - Созданы минимальный проект `backend/config`, приложение `backend/accounts`, модель `accounts.User` и первая миграция; контейнерные проверки Django завершились без замечаний.
 
-Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются; PostgreSQL, Compose-конфигурация и фоновые задачи ещё не созданы или не проверены, миграции не применялись.
+Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются. Реализованная job — только инфраструктурная проверка квадрата числа; пользовательские `Task`, API, RBAC, UI и настоящие вычислительные модули относятся к следующим этапам.
+
+## Запуск локальной инфраструктуры этапа 1
+
+`.env` создан для локальной среды и исключён из Git. Для нового checkout его можно создать из шаблона:
+
+```bash
+cp .env.example .env
+```
+
+Команды выполняются из корня репозитория в Ubuntu:
+
+```bash
+docker compose build
+docker compose up -d
+docker compose ps
+curl --fail http://127.0.0.1:8000/health/
+```
+
+Сервис `migrate` — отдельный одноразовый шаг: он ждёт healthcheck PostgreSQL и применяет Django- и Procrastinate-миграции до запуска `web` и `worker`. При необходимости его можно вызвать явно:
+
+```bash
+docker compose run --rm migrate
+```
+
+Постановка и проверка тестовой фоновой job:
+
+```bash
+docker compose exec web python backend/manage.py enqueue_test 12
+docker compose logs -f worker
+docker compose exec db psql -U compute_server -d compute_server \
+  -c "SELECT id, queue_name, task_name, status, attempts, args FROM procrastinate_jobs ORDER BY id;"
+```
+
+Ожидаемый результат для job: очередь `default`, `task_name=computations.tasks.square`, `status=succeeded`, `attempts=1`; результат квадрата выводится в лог worker. PostgreSQL публикуется только внутри Compose-сети, а Django — только на `127.0.0.1:8000` Ubuntu.
 
 ## Куда смотреть
 
@@ -40,7 +74,7 @@
 | Страницы, формы, JSON, polling, CSRF | [backend/ui/UI.md](backend/ui/UI.md) |
 | VirtualBox, SSH, Docker Compose, PostgreSQL, workers, секреты | [infrastructure/INFRASTRUCTURE.md](infrastructure/INFRASTRUCTURE.md) |
 
-Подпапки `backend/...` содержат **документацию планируемых модулей** и постепенно создаваемый исходный код. Минимальный каркас Django и приложение `accounts` созданы на подэтапе 1.2. `ui` — логическая область; выделять её в отдельное Django-приложение необязательно.
+Подпапки `backend/...` содержат документацию модулей и постепенно создаваемый исходный код. Минимальный каркас Django и приложение `accounts` созданы на подэтапе 1.2; техническая тестовая job этапа 1 находится в `backend/computations/tasks.py`. `ui` — логическая область; выделять её в отдельное Django-приложение необязательно.
 
 ## Границы MVP
 
