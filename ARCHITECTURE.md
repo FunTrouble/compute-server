@@ -34,7 +34,7 @@ PostgreSQL хранит и предметные таблицы, и внутре�
 
 ## Планирование и конкурентность
 
-Procrastinate 3.12.0 static priority не даёт строгого ограничения обгонов, поэтому его `fetch_job` заменён у приложения на `PriorityJobManager`. Один SQL-запрос PostgreSQL:
+Procrastinate 3.12.0 static priority не даёт строгого ограничения обгонов, поэтому его `fetch_job` заменён у приложения на `PriorityJobManager`. В одной транзакции и на одном соединении сначала выполняется отдельная команда `SELECT ... FOR UPDATE` для scheduler/admission row, затем SQL-reservation. Это важно для нового `READ COMMITTED` snapshot после ожидания общей блокировки:
 
 - выбирает только queued `Task` + todo `process_task`, где `Task.queue_job_id` совпадает с job;
 - при наличии `overtake_count >= MAX_OVERTAKES` выбирает самую раннюю защищённую задачу;
@@ -42,7 +42,7 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 - увеличивает каждый счётчик более ранней доступной задачи, которую обошёл выбранный кандидат;
 - атомарно обновляет Task в running и queue job в doing.
 
-Общий lock сериализует решения, поэтому второй worker не может совершить шестой обгон по устаревшему счётчику. Отмена берёт lock перед проверкой и отменой todo job. Scheduler не создаёт вторую очередь и не меняет архитектурный B1.
+Общий lock сериализует решения, поэтому второй worker не может совершить шестой обгон по устаревшему счётчику. Стандартный `super().fetch_job()` не используется для `process_task`; штатная SQL-функция Procrastinate вызывается только для инфраструктурных jobs, если пользовательских jobs нет. Отмена берёт lock перед проверкой и отменой todo job. Scheduler не создаёт вторую очередь и не меняет архитектурный B1.
 
 ## Состояние и timeout
 
@@ -50,7 +50,7 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 Бюджет расходуется с reservation и контролируется monotonic clock. Ограниченная задача исполняется в дочернем процессе, который получает `PR_SET_PDEATHSIG`; worker принимает events и завершает child на deadline. Timeout сохраняет последнее уже committed состояние, ставит `finished_at`, освобождает worker, не создаёт retry и не оставляет дочерний процесс. Внутренний Procrastinate job после корректного dispatcher return — `succeeded`, а пользовательский Task — `timed_out`; эти статусы не обязаны совпадать.
 
-Точность остановки ограничена polling, IPC, PostgreSQL и планированием ОС; SLA до миллисекунды не заявляется. Отсутствие heartbeat не считается доказательством отказа: recovery требует `--confirm-worker-failure` и адресный `--worker-id` либо `--job-id`, проверяет job/Task/worker и не удаляет checkpoint.
+Точность остановки ограничена polling, ограниченным размером batches IPC, PostgreSQL и планированием ОС; SLA до миллисекунды не заявляется. Worker дожидается завершения/принудительно завершает child до освобождения queue slot. Отсутствие heartbeat не считается доказательством отказа: recovery требует `--confirm-worker-failure` и адресный `--worker-id` либо `--job-id`, проверяет job/Task/worker и не удаляет checkpoint.
 
 ## Следующие этапы
 

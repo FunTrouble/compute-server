@@ -7,7 +7,6 @@ from typing import Any, LiteralString
 
 import psycopg.rows
 from django.conf import settings
-from procrastinate import exceptions as procrastinate_exceptions
 from procrastinate import jobs as procrastinate_jobs
 from procrastinate import sql as procrastinate_sql
 from procrastinate.contrib.django.django_connector import (
@@ -15,6 +14,7 @@ from procrastinate.contrib.django.django_connector import (
     wrap_exceptions,
 )
 from procrastinate.manager import JobManager
+from procrastinate.psycopg_connector import wrap_exceptions as async_wrap_exceptions
 
 from computations.tasks import process_task
 
@@ -33,13 +33,26 @@ def consume_reservation(task_id: str) -> float | None:
         return _reservation_times.pop(task_id, None)
 
 
+SCHEDULER_LOCK_QUERY = """
+SELECT id
+  FROM jobs_taskadmissionlock
+ WHERE id = 1
+ FOR UPDATE
+"""
+
+PROCESS_TASK_EXISTS_QUERY = """
+SELECT EXISTS(
+    SELECT 1
+      FROM procrastinate_jobs
+     WHERE status = 'todo'
+       AND task_name = 'computations.tasks.process_task'
+       AND (queue_name = ANY(%(queues)s::varchar[]) OR %(queues)s::varchar[] IS NULL)
+       AND (scheduled_at IS NULL OR scheduled_at <= now())
+) AS has_process_task
+"""
+
 PRIORITY_FETCH_QUERY = """
-WITH scheduler_lock AS MATERIALIZED (
-    SELECT id
-      FROM jobs_taskadmissionlock
-     WHERE id = 1
-     FOR UPDATE
-), available AS MATERIALIZED (
+WITH available AS MATERIALIZED (
     SELECT t.id AS task_id,
            t.created_at,
            t.time_limit_seconds,
@@ -49,7 +62,6 @@ WITH scheduler_lock AS MATERIALIZED (
       JOIN procrastinate_jobs j
         ON j.id = t.queue_job_id
        AND j.args ->> 'task_id' = t.id::text
-      CROSS JOIN scheduler_lock
      WHERE t.status = 'queued'
        AND j.status = 'todo'
        AND j.task_name = 'computations.tasks.process_task'
@@ -123,37 +135,77 @@ SELECT NULL::bigint, NULL::procrastinate_job_status, NULL::varchar,
  WHERE NOT EXISTS (SELECT 1 FROM marked_job)
 """
 
+INFRASTRUCTURE_FETCH_QUERY = """
+SELECT id, status, task_name, priority, lock, lock_mode, queueing_lock, args,
+       scheduled_at, queue_name, attempts, worker_id
+  FROM procrastinate_fetch_job_v2(%(queues)s::varchar[], %(worker_id)s)
+"""
+
 
 class PriorityJobManager(JobManager):
     """Procrastinate manager with an atomic Task-aware reservation query."""
 
     async def fetch_job(self, queues, worker_id: int):
+        """Reserve one job while preventing process_task from bypassing this scheduler.
+
+        ``PsycopgConnector.execute_query_*`` acquires a pool connection per
+        call.  The worker path therefore uses its cursor context directly so
+        the explicit lock command, queue read, counter updates and reservation
+        all share one connection and one READ COMMITTED transaction.
+        """
+
+        get_cursor = getattr(self.connector, "_get_cursor", None)
+        if get_cursor is None:
+            raise RuntimeError("Priority scheduler requires the Psycopg connector.")
+
+        queue_names = list(queues) if queues is not None else None
+        arguments = {
+            "queues": queue_names,
+            "worker_id": worker_id,
+            "max_overtakes": settings.MAX_OVERTAKES,
+        }
+        if hasattr(self.connector, "_wrap_json"):
+            arguments = self.connector._wrap_json(arguments)
+
+        async with async_wrap_exceptions():
+            async with get_cursor() as cursor:
+                await cursor.execute(SCHEDULER_LOCK_QUERY)
+                if await cursor.fetchone() is None:
+                    raise RuntimeError("Task scheduler lock row is missing.")
+
+                await cursor.execute(PRIORITY_FETCH_QUERY, arguments)
+                row = await cursor.fetchone()
+                if row is not None and row["id"] is not None:
+                    self._remember_task_reservation(row)
+                    return procrastinate_jobs.Job.from_row(row)
+
+                await cursor.execute(PROCESS_TASK_EXISTS_QUERY, arguments)
+                has_process_task = (await cursor.fetchone())["has_process_task"]
+                if has_process_task:
+                    # A process_task exists but was not a valid schedulable
+                    # Task pair. Never let the library fetch bypass policy.
+                    return None
+
+                # Only infrastructure jobs use the native Procrastinate SQL
+                # function, while the scheduler lock prevents a concurrent
+                # create_task from inserting process_task before this call.
+                await cursor.execute(INFRASTRUCTURE_FETCH_QUERY, arguments)
+                row = await cursor.fetchone()
+                if row is None or row["id"] is None:
+                    return None
+                return procrastinate_jobs.Job.from_row(row)
+
+    @staticmethod
+    def _remember_task_reservation(row) -> None:
         try:
-            row = await self.connector.execute_query_one_async(
-                query=PRIORITY_FETCH_QUERY,
-                queues=list(queues) if queues is not None else None,
-                worker_id=worker_id,
-                max_overtakes=settings.MAX_OVERTAKES,
-            )
-        except procrastinate_exceptions.UniqueViolation as exc:
-            if exc.constraint_name != "procrastinate_jobs_lock_idx_v1":
-                raise
-            return None
-
-        if row["id"] is not None:
-            try:
-                task_kwargs = row["args"]
-                if isinstance(task_kwargs, str):
-                    task_kwargs = json.loads(task_kwargs)
-                task_id = task_kwargs.get("task_id")
-                if task_id:
-                    remember_reservation(str(task_id))
-            except (TypeError, ValueError):
-                pass
-            return procrastinate_jobs.Job.from_row(row)
-
-        # Stage-1 infrastructure jobs keep Procrastinate's normal queue path.
-        return await super().fetch_job(queues=queues, worker_id=worker_id)
+            task_kwargs = row["args"]
+            if isinstance(task_kwargs, str):
+                task_kwargs = json.loads(task_kwargs)
+            task_id = task_kwargs.get("task_id")
+            if task_id:
+                remember_reservation(str(task_id))
+        except (TypeError, ValueError):
+            pass
 
 
 class AtomicDjangoConnector(DjangoConnector):

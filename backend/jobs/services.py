@@ -128,25 +128,44 @@ def create_task(
     return task
 
 
-def claim_task_for_execution(task_id: str) -> Task | None:
-    """Return a reserved task, or reserve it for direct/in-process execution.
+def claim_task_for_execution(task_id: str, queue_job_id: int | None = None) -> Task | None:
+    """Claim a task exactly once, accepting only a matching queue reservation.
 
-    The real Procrastinate path reserves the task in its atomic fetch query.
-    This queued-to-running fallback keeps direct dispatcher tests and explicit
-    recovery scenarios safe without weakening the worker reservation path.
+    The normal worker path changes both Task and its Procrastinate job to
+    ``running``/``doing`` in the scheduler transaction.  A direct dispatcher
+    call may still claim a queued Task for tests and recovery helpers, but it
+    must never re-enter an already running computation.  The worker context
+    supplies the reserved queue job id so a duplicate dispatch cannot reuse a
+    merely matching Task UUID.
     """
 
     with transaction.atomic():
         task = Task.objects.select_for_update().filter(id=task_id).first()
-        if task is None or task.status not in {
-            Task.Status.QUEUED,
-            Task.Status.RUNNING,
-        }:
+        if task is None:
             return None
         if task.status == Task.Status.QUEUED:
+            if queue_job_id is not None:
+                # A Procrastinate job with a queue id must have been reserved
+                # by PriorityJobManager before dispatch.  Do not silently
+                # turn a stale or mismatched reservation into execution.
+                return None
             task.status = Task.Status.RUNNING
             task.started_at = timezone.now()
             task.save(update_fields=("status", "started_at"))
+            return task
+        if task.status != Task.Status.RUNNING or queue_job_id is None:
+            return None
+        if task.queue_job_id != queue_job_id:
+            return None
+        connection.ensure_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT status FROM procrastinate_jobs WHERE id = %s FOR SHARE",
+                [queue_job_id],
+            )
+            queue_row = cursor.fetchone()
+        if queue_row is None or queue_row[0] != "doing":
+            return None
         return task
 
 

@@ -19,8 +19,8 @@ def square(value: int) -> dict[str, int]:
     return {"value": value, "square": result}
 
 
-@app.task(queue="default", retry=False)
-def process_task(task_id: str) -> None:
+@app.task(queue="default", retry=False, pass_context=True)
+def process_task(context, task_id: str) -> None:
     """Execute a user Task; the queue payload contains only its UUID."""
 
-    dispatch_task(task_id)
+    dispatch_task(task_id, queue_job_id=context.job.id)

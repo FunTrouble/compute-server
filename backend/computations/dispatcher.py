@@ -80,7 +80,13 @@ def _run_computation_process(task_type: str, parameters: dict[str, Any], checkpo
         )
     except BaseException as exc:
         try:
-            sender.send({"kind": "error", "error": str(exc)})
+            sender.send(
+                {
+                    "kind": "error",
+                    "error": str(exc),
+                    "failed_at": time.monotonic(),
+                }
+            )
         except (BrokenPipeError, EOFError, OSError):
             pass
     finally:
@@ -100,9 +106,9 @@ def _terminate_process(process: multiprocessing.Process) -> None:
         logger.error("Managed computation process %s did not exit", process.pid)
 
 
-def _drain_messages(receiver) -> list[dict[str, Any]]:
+def _drain_messages(receiver, *, max_messages: int = 64) -> list[dict[str, Any]]:
     messages = []
-    while receiver.poll():
+    while len(messages) < max_messages and receiver.poll():
         try:
             messages.append(receiver.recv())
         except (EOFError, OSError):
@@ -129,6 +135,38 @@ def _run_with_time_limit(task, reporter, start_monotonic: float):
     stopped_by_late_update = False
     timed_out = False
 
+    def collect(messages: list[dict[str, Any]]) -> bool:
+        """Persist bounded event batches without allowing a stream to starve the deadline."""
+
+        nonlocal result_message, error_message, stopped_by_late_update, timed_out
+        for message in messages:
+            kind = message.get("kind")
+            # Result/error messages carry the child's monotonic timestamp and
+            # must still be observed after the deadline so the boundary is
+            # decided by computation completion, not pipe observation delay.
+            if kind == "result":
+                result_message = message
+                continue
+            if kind == "error":
+                error_message = message
+                continue
+            if time.monotonic() >= deadline:
+                timed_out = True
+                return False
+            if kind == "event":
+                report_kwargs = {
+                    "progress": message.get("progress"),
+                    "message": message.get("message"),
+                }
+                if "partial_result" in message:
+                    report_kwargs["partial_result"] = message["partial_result"]
+                if "checkpoint" in message:
+                    report_kwargs["checkpoint"] = message["checkpoint"]
+                if not reporter.report(**report_kwargs):
+                    stopped_by_late_update = True
+                    return False
+        return True
+
     try:
         while process.is_alive():
             remaining = deadline - time.monotonic()
@@ -141,31 +179,17 @@ def _run_with_time_limit(task, reporter, start_monotonic: float):
                     if message.get("kind") == "result":
                         result_message = message
                     elif message.get("kind") == "error":
-                        error_message = message.get("error") or "Computation failed."
+                        error_message = message
                 timed_out = not (
                     result_message is not None
                     and result_message.get("completed_at", float("inf")) <= deadline
+                ) and not (
+                    error_message is not None
+                    and error_message.get("failed_at", float("inf")) <= deadline
                 )
                 break
             if receiver.poll(min(0.05, remaining)):
-                for message in _drain_messages(receiver):
-                    if message.get("kind") == "event":
-                        report_kwargs = {
-                            "progress": message.get("progress"),
-                            "message": message.get("message"),
-                        }
-                        if "partial_result" in message:
-                            report_kwargs["partial_result"] = message["partial_result"]
-                        if "checkpoint" in message:
-                            report_kwargs["checkpoint"] = message["checkpoint"]
-                        if not reporter.report(**report_kwargs):
-                            stopped_by_late_update = True
-                            break
-                    elif message.get("kind") == "result":
-                        result_message = message
-                    elif message.get("kind") == "error":
-                        error_message = message.get("error") or "Computation failed."
-                if stopped_by_late_update:
+                if not collect(_drain_messages(receiver)):
                     break
 
         if timed_out or stopped_by_late_update:
@@ -177,35 +201,38 @@ def _run_with_time_limit(task, reporter, start_monotonic: float):
                     if message.get("kind") == "result":
                         result_message = message
                     elif message.get("kind") == "error":
-                        error_message = message.get("error") or "Computation failed."
+                        error_message = message
                 timed_out = not (
                     result_message is not None
                     and result_message.get("completed_at", float("inf")) <= deadline
+                ) and not (
+                    error_message is not None
+                    and error_message.get("failed_at", float("inf")) <= deadline
                 )
                 _terminate_process(process)
 
-        for message in _drain_messages(receiver):
-            if message.get("kind") == "event" and not timed_out and not stopped_by_late_update:
-                report_kwargs = {
-                    "progress": message.get("progress"),
-                    "message": message.get("message"),
-                }
-                if "partial_result" in message:
-                    report_kwargs["partial_result"] = message["partial_result"]
-                if "checkpoint" in message:
-                    report_kwargs["checkpoint"] = message["checkpoint"]
-                if not reporter.report(**report_kwargs):
-                    stopped_by_late_update = True
-            elif message.get("kind") == "result":
-                result_message = message
-            elif message.get("kind") == "error":
-                error_message = message.get("error") or "Computation failed."
+        if not timed_out and not stopped_by_late_update:
+            collect(_drain_messages(receiver))
+        else:
+            for message in _drain_messages(receiver):
+                if message.get("kind") == "result":
+                    result_message = message
+                elif message.get("kind") == "error":
+                    error_message = message
     finally:
         receiver.close()
         if process.is_alive():
             _terminate_process(process)
         process.close()
 
+    if result_message is not None and result_message.get("completed_at", float("inf")) > deadline:
+        timed_out = True
+    if (
+        not timed_out
+        and error_message is not None
+        and error_message.get("failed_at", float("inf")) > deadline
+    ):
+        timed_out = True
     if timed_out:
         return "timed_out", None
     if stopped_by_late_update:
@@ -213,11 +240,11 @@ def _run_with_time_limit(task, reporter, start_monotonic: float):
     if result_message is not None and result_message.get("completed_at", float("inf")) <= deadline:
         return "completed", result_message.get("result")
     if error_message is not None:
-        return "failed", error_message
+        return "failed", error_message.get("error") or "Computation failed."
     return "failed", "Computation process exited without a result."
 
 
-def dispatch_task(task_id: str) -> None:
+def dispatch_task(task_id: str, queue_job_id: int | None = None) -> None:
     """Claim, execute and persist one user Task without automatic retries."""
 
     from jobs.queue import consume_reservation
@@ -228,7 +255,7 @@ def dispatch_task(task_id: str) -> None:
         timeout_task,
     )
 
-    task = claim_task_for_execution(task_id)
+    task = claim_task_for_execution(task_id, queue_job_id=queue_job_id)
     if task is None:
         return
 

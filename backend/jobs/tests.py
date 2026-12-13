@@ -4,7 +4,7 @@ import json
 import asyncio
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import psycopg
 from django.contrib.auth import get_user_model
@@ -242,6 +242,17 @@ class TaskDispatchTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, Task.Status.FAILED)
         self.assertIn("Unknown task type", task.error)
+
+    def test_running_task_cannot_be_dispatched_again(self):
+        owner = User.objects.create_user(username="running-owner", password="password-123")
+        task = create_task(owner=owner, task_type="square", parameters={"value": 11})
+        from jobs.services import claim_task_for_execution
+
+        self.assertIsNotNone(claim_task_for_execution(str(task.id)))
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.RUNNING)
+        self.assertIsNone(task.result)
 
 
 class AtomicTaskCreationTests(TransactionTestCase):
@@ -603,8 +614,8 @@ class Stage31ApiAndStateTests(TestCase):
         task = create_task(
             owner=self.owner,
             task_type="progress_test",
-            parameters={"steps": 20, "step_duration_ms": 100, "fail_at": None},
-            time_limit_seconds=2,
+            parameters={"steps": 40, "step_duration_ms": 100, "fail_at": None},
+            time_limit_seconds=3,
         )
         started = time.monotonic()
         dispatch_task(str(task.id))
@@ -612,7 +623,7 @@ class Stage31ApiAndStateTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, Task.Status.TIMED_OUT)
         self.assertIsNotNone(task.finished_at)
-        self.assertLess(elapsed, 4.0)
+        self.assertLess(elapsed, 5.0)
         self.assertIsNotNone(task.checkpoint)
         checkpoint = task.checkpoint
         self.assertFalse(report_task_event(task_id=str(task.id), progress=100, message="late"))
@@ -620,6 +631,23 @@ class Stage31ApiAndStateTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.checkpoint, checkpoint)
         self.assertEqual(task.status, Task.Status.TIMED_OUT)
+
+    def test_result_after_deadline_is_timed_out_and_child_is_finished(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 1, "step_duration_ms": 1200, "fail_at": None},
+            time_limit_seconds=1,
+        )
+        started = time.monotonic()
+        dispatch_task(str(task.id))
+        elapsed = time.monotonic() - started
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.TIMED_OUT)
+        self.assertIsNone(task.result)
+        self.assertIsNone(task.checkpoint)
+        self.assertIsNotNone(task.finished_at)
+        self.assertLess(elapsed, 4.0)
 
     def test_resume_uses_only_owned_compatible_checkpoint(self):
         uninterrupted = create_task(
@@ -752,3 +780,140 @@ class SchedulerReservationTests(TransactionTestCase):
             {tasks[0].queue_job_id, tasks[1].queue_job_id},
             msg=f"results={results}, expected={[task.queue_job_id for task in tasks]}",
         )
+
+    def test_two_workers_reserve_at_overtake_count_four_without_a_sixth_overtake(self):
+        protected = self._progress_task(100)
+        first_short = self._progress_task(1)
+        second_short = self._progress_task(1)
+        Task.objects.filter(id=protected.id).update(overtake_count=4)
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+
+        def reserve():
+            connections.close_all()
+            try:
+                barrier.wait()
+                job = self._fetch()[1]
+                results.append(job.id)
+            except Exception as exc:  # surfaced in the assertion below
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=reserve) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertFalse(errors, errors)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(
+            set(results),
+            {protected.queue_job_id, first_short.queue_job_id},
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT job_id FROM procrastinate_events "
+                "WHERE type = 'started' AND job_id = ANY(%s) ORDER BY id",
+                [[protected.queue_job_id, first_short.queue_job_id]],
+            )
+            self.assertEqual(
+                [row[0] for row in cursor.fetchall()],
+                [first_short.queue_job_id, protected.queue_job_id],
+            )
+        protected.refresh_from_db()
+        self.assertEqual(protected.overtake_count, 5)
+        second_short.refresh_from_db()
+        self.assertEqual(second_short.status, Task.Status.QUEUED)
+
+    def test_lock_wait_refreshes_snapshot_before_queue_selection(self):
+        older = self._progress_task(100)
+        later = self._progress_task(150)
+        database_params = connection.get_connection_params()
+        fetch_result = []
+        fetch_errors = []
+
+        with psycopg.connect(**database_params) as blocker:
+            blocker.execute(
+                "SELECT id FROM jobs_taskadmissionlock WHERE id = 1 FOR UPDATE"
+            )
+
+            def reserve():
+                connections.close_all()
+                try:
+                    fetch_result.append(self._fetch()[1].id)
+                except Exception as exc:
+                    fetch_errors.append(exc)
+                finally:
+                    connections.close_all()
+
+            thread = threading.Thread(target=reserve)
+            thread.start()
+            waiting = False
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                with psycopg.connect(**database_params) as monitor:
+                    monitor.autocommit = True
+                    with monitor.cursor() as cursor:
+                        cursor.execute(
+                            "SELECT EXISTS("
+                            "SELECT 1 FROM pg_stat_activity "
+                            "WHERE wait_event_type = 'Lock' "
+                            "AND query LIKE '%jobs_taskadmissionlock%'"
+                            ")"
+                        )
+                        waiting = cursor.fetchone()[0]
+                if waiting:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(waiting, "scheduler did not wait for the admission lock")
+
+            with psycopg.connect(**database_params) as updater:
+                updater.execute(
+                    "UPDATE jobs_task SET time_limit_seconds = 1 WHERE id = %s",
+                    [later.id],
+                )
+                updater.commit()
+            blocker.commit()
+
+        thread.join(timeout=20)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(fetch_errors, fetch_errors)
+        self.assertEqual(fetch_result, [later.queue_job_id])
+        older.refresh_from_db()
+        self.assertEqual(older.overtake_count, 1)
+
+    @override_settings(MAX_OVERTAKES=5, MAX_UNFINISHED_TASKS_PER_USER=100)
+    def test_artificially_protected_count_cannot_be_overtaken(self):
+        protected = self._progress_task(100)
+        later = self._progress_task(1)
+        Task.objects.filter(id=protected.id).update(overtake_count=5)
+        _, job = self._fetch()
+        self.assertEqual(job.id, protected.queue_job_id)
+        protected.refresh_from_db()
+        later.refresh_from_db()
+        self.assertEqual(protected.overtake_count, 5)
+        self.assertEqual(later.status, Task.Status.QUEUED)
+
+    def test_invalid_process_task_never_falls_back_to_standard_fetch(self):
+        task = self._progress_task(1)
+        Task.objects.filter(id=task.id).update(status=Task.Status.RUNNING)
+        from procrastinate.contrib.django import app
+        from jobs.queue import PriorityJobManager
+
+        fallback = AsyncMock()
+
+        async def fetch_one():
+            connector = app.connector.get_worker_connector()
+            manager = PriorityJobManager(connector=connector)
+            await connector.open_async()
+            registered_id = await manager.register_worker()
+            try:
+                with patch("procrastinate.manager.JobManager.fetch_job", fallback):
+                    return await manager.fetch_job(queues=["default"], worker_id=registered_id)
+            finally:
+                await manager.unregister_worker(registered_id)
+
+        self.assertIsNone(asyncio.run(fetch_one()))
+        fallback.assert_not_awaited()

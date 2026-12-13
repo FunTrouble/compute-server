@@ -36,13 +36,13 @@ Checkpoint — собственный формат зарегистрирова�
 
 ## Dispatcher и timeout
 
-Обычная задача выполняется в worker-потоке. Для `time_limit_seconds` dispatcher запускает тот же зарегистрированный обработчик в отдельном дочернем процессе, принимает только сериализованные reporter events и сравнивает monotonic deadline. При timeout процесс завершается через управляемую остановку, затем `kill` как fallback; `prctl(PR_SET_PDEATHSIG)` защищает дочерний процесс от переживания аварийного worker. После join/close ресурсов Task переводится в `timed_out`, а внутренняя queue job корректно завершается без retry.
+Обычная задача выполняется в worker-потоке. Для `time_limit_seconds` dispatcher запускает тот же зарегистрированный обработчик в отдельном дочернем процессе, принимает только сериализованные reporter events ограниченными batches и сравнивает monotonic deadline. Результат оценивается по monotonic timestamp самого child, поэтому задержка чтения pipe не превращает завершение до deadline в timeout, а результат после deadline остаётся timeout. При timeout процесс завершается через управляемую остановку, затем `kill` как fallback; `prctl(PR_SET_PDEATHSIG)` защищает дочерний процесс от переживания аварийного worker. Worker делает join/close до освобождения queue slot; после этого Task переводится в `timed_out`, а внутренняя queue job корректно завершается без retry.
 
-Измеряемая граница остановки включает частоту polling и задержку PostgreSQL/процесса; точность до миллисекунды не обещается. Уже сохранённый checkpoint не переписывается специальным событием timeout. Поздние events безопасны: jobs-адаптер проверяет `status=running`.
+Измеряемая граница остановки включает частоту polling, ограничение batches, задержку PostgreSQL/процесса и принудительный fallback; точность до миллисекунды не обещается. Уже сохранённый checkpoint не переписывается специальным событием timeout. Поздние events безопасны: jobs-адаптер проверяет `status=running`.
 
 ## Procrastinate
 
-`computations.tasks.process_task` получает только строку UUID. Планировщик переопределяет `JobManager.fetch_job()` с PostgreSQL-атомарным резервированием; отдельной очереди нет. `square` infrastructure job остаётся обычной Procrastinate job.
+`computations.tasks.process_task` получает UUID и внутренний Procrastinate context с подтверждённым queue job id; диспетчер не запускает уже `running` Task без такого подтверждения. Планировщик переопределяет `JobManager.fetch_job()` с PostgreSQL-атомарным резервированием; отдельной очереди нет. `square` infrastructure job остаётся обычной Procrastinate job.
 
 ## Критерии готовности
 

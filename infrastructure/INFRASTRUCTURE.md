@@ -11,7 +11,7 @@
 | `web` | локальный Django API/health; `127.0.0.1:8000` |
 | `worker` | Procrastinate worker `default`, `concurrency=1`; можно масштабировать до 2 |
 
-Procrastinate не требует Redis или отдельного queue service. Планировщик этапа 3.1 — переопределённый `JobManager` внутри worker с одной PostgreSQL reservation-транзакцией; второй очереди нет. `MAX_OVERTAKES=5` настраивается через `.env` вместе с лимитами 20/5.
+Procrastinate не требует Redis или отдельного queue service. Планировщик этапа 3.1 — переопределённый `JobManager` внутри worker: отдельная команда получает scheduler lock, затем на том же PostgreSQL-соединении в одной reservation-транзакции читаются и резервируются jobs; второй очереди нет. `MAX_OVERTAKES=5` настраивается через `.env` вместе с лимитами 20/5.
 
 ```bash
 docker compose build --pull=false

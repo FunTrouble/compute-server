@@ -86,7 +86,7 @@ POST /api/tasks/
 
 Список содержит только задачи текущего пользователя. Чужая или неизвестная UUID возвращает `404`, анонимный запрос — `401`. Некорректный JSON, неизвестный `task_type`, неправильные параметры и budget возвращают `400`. GET задачи содержит `progress`, `partial_result`, `checkpoint`, `checkpoint_updated_at`, `time_limit_seconds`, `overtake_count` и `parent_task`; история доступна через `GET /api/tasks/<uuid>/messages/`. Ожидающую задачу можно отменить через `POST /api/tasks/<uuid>/cancel/`; гонка с worker возвращает `409`. Resume выполняется через `POST /api/tasks/<uuid>/resume/` с необязательным новым budget, без передачи checkpoint пользователем. При лимите API возвращает `429`.
 
-Лимиты задаются в `.env`: `MAX_UNFINISHED_TASKS=20`, `MAX_UNFINISHED_TASKS_PER_USER=5`, `MAX_OVERTAKES=5`. Учитываются только `queued` и `running`; проверка, создание Task и постановка Procrastinate job сериализуются singleton-lock PostgreSQL в одной транзакции.
+Лимиты задаются в `.env`: `MAX_UNFINISHED_TASKS=20`, `MAX_UNFINISHED_TASKS_PER_USER=5`, `MAX_OVERTAKES=5`. Учитываются только `queued` и `running`; проверка, создание Task и постановка Procrastinate job сериализуются singleton-lock PostgreSQL в одной транзакции. При выборе worker сначала отдельной командой получает scheduler-lock, затем на том же соединении атомарно выбирает Task, меняет счётчики и резервирует queue job; штатный fallback не может обойти этот scheduler для `process_task`.
 
 Для адресного восстановления после **подтверждённой** аварии worker:
 
