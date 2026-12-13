@@ -17,6 +17,7 @@ class RegisterView(FormView):
 
 class LoginView(auth_views.LoginView):
     template_name = "registration/login.html"
+    next_page = reverse_lazy("task-list")
 
 
 class LogoutView(auth_views.LogoutView):

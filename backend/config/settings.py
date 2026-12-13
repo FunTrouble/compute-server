@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "procrastinate.contrib.django",
     "accounts.apps.AccountsConfig",
     "jobs.apps.JobsConfig",
+    "ui.apps.UiConfig",
 ]
 
 MIDDLEWARE = [

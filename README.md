@@ -1,6 +1,6 @@
 # Многопользовательское вычислительное веб-приложение
 
-**Состояние на 13.12.2026:** этапы 0–4 реализованы в MVP и проверены в контейнерах. Этап 4 добавляет регистрацию, стандартные Django-сессии, User/Admin/Guest, безопасный Django Admin и активную проверку учётной записи в API. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
+**Состояние на 13.12.2026:** этапы 0–5 реализованы и проверены в контейнерах; этап 5 добавляет браузерный UI на Django Templates, CSS и обычном JavaScript `fetch()`. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
 
 ## Назначение
 
@@ -82,7 +82,7 @@ POST /api/tasks/
 {"task_type":"square","parameters":{"value":11},"time_limit_seconds":30}
 ```
 
-Успешный ответ — `201` и `{"id":"<uuid>","status":"queued"}`. Worker получает только UUID, сохраняет `{"value":11,"square":121}`, после чего GET возвращает полную пользовательскую запись. Доступны `GET /api/tasks/` и `GET /api/tasks/<uuid>/`.
+Успешный ответ — `201` и `{"id":"<uuid>","status":"queued"}`. Worker получает только UUID, сохраняет `{"value":11,"square":121}`, после чего GET возвращает полную пользовательскую запись. Доступны `GET /api/tasks/` и `GET /api/tasks/<uuid>/`; поле `can_resume` вычисляется сервером по совместимости checkpoint.
 
 Список содержит только задачи текущего пользователя. Чужая или неизвестная UUID возвращает `404`, анонимный запрос — `401`. Некорректный JSON, неизвестный `task_type`, неправильные параметры и budget возвращают `400`. GET задачи содержит `progress`, `partial_result`, `checkpoint`, `checkpoint_updated_at`, `time_limit_seconds`, `overtake_count` и `parent_task`; история доступна через `GET /api/tasks/<uuid>/messages/`. Ожидающую задачу можно отменить через `POST /api/tasks/<uuid>/cancel/`; гонка с worker возвращает `409`. Resume выполняется через `POST /api/tasks/<uuid>/resume/` с необязательным новым budget, без передачи checkpoint пользователем. При лимите API возвращает `429`.
 
@@ -105,7 +105,7 @@ docker compose run --rm web python backend/manage.py recover_stalled_tasks \
 
 ```bash
 docker compose run --rm web python backend/manage.py test jobs -v 2 --noinput
-docker compose run --rm web python backend/manage.py test accounts jobs -v 1 --noinput
+docker compose run --rm web python backend/manage.py test accounts jobs ui -v 1 --noinput
 docker compose run --rm web python backend/manage.py makemigrations --check --dry-run
 docker compose run --rm web python backend/manage.py check
 ```
@@ -124,7 +124,7 @@ docker compose run --rm web python backend/manage.py check
 | Страницы, формы, JSON, polling, CSRF | [backend/ui/UI.md](backend/ui/UI.md) |
 | VirtualBox, SSH, Docker Compose, PostgreSQL, workers, секреты | [infrastructure/INFRASTRUCTURE.md](infrastructure/INFRASTRUCTURE.md) |
 
-Подпапки `backend/...` содержат документацию модулей и постепенно создаваемый исходный код. Минимальный каркас Django и приложение `accounts` созданы на подэтапе 1.2; техническая тестовая job этапа 1 находится в `backend/computations/tasks.py`. `ui` — логическая область; выделять её в отдельное Django-приложение необязательно.
+Подпапки `backend/...` содержат документацию модулей и исходный код. Браузерный UI реализован в Django-приложении [`backend/ui`](backend/ui) с общими шаблонами, CSS и JavaScript; worker и PostgreSQL браузеру не доступны.
 
 ## Регистрация и доступ (этап 4)
 
@@ -143,6 +143,18 @@ docker compose run --rm web python backend/manage.py createsuperuser
 ```
 
 Результаты проверок RBAC и ограничения описаны в [`backend/accounts/ACCOUNTS.md`](backend/accounts/ACCOUNTS.md).
+
+## Браузерный интерфейс (этап 5)
+
+Маршруты интерфейса: `/accounts/register/`, `/accounts/login/`, `/tasks/`, `/tasks/new/` и `/tasks/<uuid>/`. Страница задачи обновляет detail и историю сообщений примерно каждые 2 секунды, показывает отдельно progress алгоритма и расход временного бюджета, поддерживает отмену queued-задачи и resume только при серверном `can_resume`. Polling прекращается для всех terminal statuses, включая `timed_out`.
+
+При запуске Compose `web` слушает только `127.0.0.1:8000` внутри Ubuntu. Из Windows через существующий NAT SSH-проброс откройте PowerShell и оставьте запущенным:
+
+```powershell
+ssh -N -L 8000:127.0.0.1:8000 -p 2222 nastya@127.0.0.1
+```
+
+Затем откройте в браузере Windows: <http://127.0.0.1:8000/>. Имя пользователя `nastya` предполагает существующую Ubuntu-учётную запись из пути проекта; при другом имени замените его в SSH-команде. Терминал с `ssh -N` должен оставаться открытым.
 
 ## Границы MVP
 

@@ -29,6 +29,21 @@ def _authentication_required(request):
 
 
 def _serialize_task(task: Task) -> dict[str, Any]:
+    computation = get_computation(task.task_type)
+    can_resume = False
+    if (
+        computation is not None
+        and computation.supports_resume
+        and task.module_version == computation.version
+        and task.checkpoint is not None
+        and computation.validate_checkpoint is not None
+    ):
+        try:
+            computation.validate_checkpoint(task.parameters, task.checkpoint)
+        except ValueError:
+            pass
+        else:
+            can_resume = task.status in Task.TERMINAL_STATUSES
     return {
         "id": str(task.id),
         "task_type": task.task_type,
@@ -48,6 +63,7 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         "time_limit_seconds": task.time_limit_seconds,
         "overtake_count": task.overtake_count,
         "parent_task": str(task.parent_task_id) if task.parent_task_id else None,
+        "can_resume": can_resume,
         "created_at": task.created_at.isoformat(),
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,

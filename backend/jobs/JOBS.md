@@ -28,7 +28,7 @@
 | `queue_job_id` | технический `bigint` Procrastinate, не публичный ForeignKey |
 | `execution_claimed_at` | nullable время атомарной выдачи dispatcher права на выполнение |
 
-`TaskMessage` хранит историю сообщений отдельно (`id`, `task_id`, `created_at`, `text`, `progress`). История не заменяется при обновлении checkpoint. Новая запись состояния заменяет предыдущую; истории checkpoints нет.
+`TaskMessage` хранит историю сообщений отдельно (`id`, `task_id`, `created_at`, `text`, `progress`). История не заменяется при обновлении checkpoint. Новая запись состояния заменяет предыдущую; истории checkpoints нет. API дополнительно возвращает вычисляемый `can_resume`: `true` только для terminal Task с валидным checkpoint совместимой версии зарегистрированного вычислителя.
 
 ## Временной бюджет и жизненный цикл
 

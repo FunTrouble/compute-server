@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Новая задача — Вычислительный сервер{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">Вычисления</p><h1>Новая задача</h1></div></div>
+<section class="card form-card">
+  <p class="muted">Параметры отправляются на сервер через защищённый JSON-запрос. Ожидание в очереди бюджет не расходует.</p>
+  <form id="task-create-form" method="post" data-api-url="{% url 'task-collection' %}">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="error-list">{{ form.non_field_errors }}</div>{% endif %}
+    <div class="field">{{ form.task_type.label_tag }}{{ form.task_type }}{{ form.task_type.errors }}</div>
+    <div id="square-fields" class="parameter-group">
+      <h2>Параметры square</h2>
+      <div class="field">{{ form.square_value.label_tag }}{{ form.square_value }}{{ form.square_value.errors }}</div>
+    </div>
+    <div id="progress-fields" class="parameter-group" hidden>
+      <h2>Параметры progress_test</h2>
+      <div class="field">{{ form.steps.label_tag }}{{ form.steps }}{{ form.steps.errors }}</div>
+      <div class="field">{{ form.step_duration_ms.label_tag }}{{ form.step_duration_ms }}{{ form.step_duration_ms.errors }}</div>
+      <div class="field">{{ form.fail_at.label_tag }}{{ form.fail_at }}<small>{{ form.fail_at.help_text }}</small>{{ form.fail_at.errors }}</div>
+    </div>
+    <div class="field">
+      {{ form.time_limit_seconds.label_tag }}{{ form.time_limit_seconds }}<small>{{ form.time_limit_seconds.help_text }}</small>{{ form.time_limit_seconds.errors }}
+    </div>
+    <div id="form-error" class="error-list" role="alert" hidden></div>
+    <div class="form-actions"><button class="button primary" type="submit">Поставить в очередь</button><a class="button" href="{% url 'task-list' %}">Отмена</a></div>
+  </form>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'ui/task_create.js' %}"></script>{% endblock %}

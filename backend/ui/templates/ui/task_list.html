@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% load ui_tags %}
+{% block title %}Мои задачи — Вычислительный сервер{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Личный кабинет</p>
+    <h1>Мои задачи</h1>
+  </div>
+  <a class="button primary" href="{% url 'task-create' %}">Создать задачу</a>
+</div>
+<section class="card">
+  {% if tasks %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Тип</th><th>Статус</th><th>Параметры</th><th>Бюджет</th><th>Создана</th><th></th></tr></thead>
+        <tbody>
+        {% for task in tasks %}
+          <tr>
+            <td><strong>{{ task.task_type }}</strong><br><span class="muted">{{ task.id }}</span></td>
+            <td><span class="status status-{{ task.status }}">{{ task.status|status_ru }}</span></td>
+            <td><pre>{{ task.parameters|json_pretty }}</pre></td>
+            <td>{% if task.time_limit_seconds %}{{ task.time_limit_seconds }} с{% else %}Без ограничения{% endif %}</td>
+            <td>{{ task.created_at|date:"d.m.Y H:i:s" }}</td>
+            <td><a href="{% url 'task-page' task_id=task.id %}">Открыть</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h2>Задач пока нет</h2>
+      <p>Создайте первую тестовую задачу, чтобы увидеть её выполнение.</p>
+      <a class="button primary" href="{% url 'task-create' %}">Создать задачу</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

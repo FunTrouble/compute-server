@@ -1,0 +1,109 @@
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from jobs.models import Task
+
+
+User = get_user_model()
+
+
+class BrowserPagesTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="browser-user", password="safe-password-123"
+        )
+
+    def test_guest_is_sent_to_login_and_login_redirects_to_task_list(self):
+        response = self.client.get(reverse("task-list"))
+        self.assertRedirects(response, f"{reverse('login')}?next={reverse('task-list')}")
+
+        self.assertTrue(
+            self.client.login(username="browser-user", password="safe-password-123")
+        )
+        response = self.client.post(
+            reverse("login"),
+            {"username": "browser-user", "password": "safe-password-123"},
+        )
+        self.assertRedirects(response, reverse("task-list"))
+
+    def test_list_and_create_pages_are_russian_and_show_own_task_data(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            task_type="square",
+            module_version="1.0",
+            parameters={"value": 7},
+            status=Task.Status.COMPLETED,
+            progress=100,
+            result={"value": 7, "square": 49},
+        )
+
+        listing = self.client.get(reverse("task-list"))
+        self.assertEqual(listing.status_code, 200)
+        self.assertContains(listing, "Мои задачи")
+        self.assertContains(listing, "Завершена")
+        self.assertContains(listing, "&quot;value&quot;: 7")
+
+        create = self.client.get(reverse("task-create"))
+        self.assertEqual(create.status_code, 200)
+        self.assertContains(create, "Временной бюджет")
+        self.assertContains(create, "progress_test")
+
+        detail = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "polling")
+        self.assertContains(detail, "Обновление состояния")
+        self.assertContains(detail, "square")
+
+    def test_create_page_post_uses_server_validation_and_redirects(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("task-create"),
+            {
+                "task_type": "square",
+                "square_value": "11",
+                "time_limit_seconds": "4",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        task = Task.objects.get(owner=self.user)
+        self.assertRedirects(response, reverse("task-page", kwargs={"task_id": task.id}))
+        self.assertEqual(task.parameters, {"value": 11})
+        self.assertEqual(task.time_limit_seconds, 4)
+
+    def test_detail_and_api_expose_server_confirmed_resume_capability(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            task_type="progress_test",
+            module_version="1.0",
+            parameters={"steps": 3, "step_duration_ms": 0, "fail_at": None},
+            status=Task.Status.TIMED_OUT,
+            progress=66,
+            checkpoint={"version": "1.0", "step": 2},
+            checkpoint_updated_at=timezone.now(),
+        )
+        response = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
+        self.assertContains(response, "Продолжить из checkpoint")
+        api_response = self.client.get(
+            reverse("task-detail", kwargs={"task_id": task.id})
+        )
+        self.assertEqual(api_response.status_code, 200)
+        self.assertTrue(api_response.json()["can_resume"])
+
+    def test_other_users_task_has_no_browser_page(self):
+        other = User.objects.create_user(
+            username="another-browser-user", password="safe-password-123"
+        )
+        task = Task.objects.create(
+            owner=other,
+            task_type="square",
+            module_version="1.0",
+            parameters={"value": 5},
+        )
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
+        self.assertEqual(response.status_code, 404)
+

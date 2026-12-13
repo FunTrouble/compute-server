@@ -1,13 +1,14 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Register</title></head>
-<body>
-  <h1>Register</h1>
+{% extends "base.html" %}
+{% block title %}Регистрация — Вычислительный сервер{% endblock %}
+{% block content %}
+  <section class="card form-card auth-card">
+  <p class="eyebrow">Вычислительный сервер</p>
+  <h1>Регистрация</h1>
   <form method="post">
     {% csrf_token %}
     {{ form.as_p }}
-    <button type="submit">Register</button>
+    <button class="button primary" type="submit">Зарегистрироваться</button>
   </form>
-  <p><a href="{% url 'login' %}">Log in</a></p>
-</body>
-</html>
+  <p>Уже зарегистрированы? <a href="{% url 'login' %}">Войти</a></p>
+  </section>
+{% endblock %}

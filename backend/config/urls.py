@@ -6,6 +6,7 @@ from django.urls import path
 
 from accounts import views as account_views
 from jobs import views as job_views
+from ui import views as ui_views
 
 
 def health(request):
@@ -13,11 +14,15 @@ def health(request):
 
 
 urlpatterns = [
+    path("", ui_views.home, name="home"),
     path("admin/", admin.site.urls),
     path("health/", health),
     path("accounts/register/", account_views.RegisterView.as_view(), name="register"),
     path("accounts/login/", account_views.LoginView.as_view(), name="login"),
     path("accounts/logout/", account_views.LogoutView.as_view(), name="logout"),
+    path("tasks/", ui_views.task_list, name="task-list"),
+    path("tasks/new/", ui_views.task_create, name="task-create"),
+    path("tasks/<uuid:task_id>/", ui_views.task_page, name="task-page"),
     path("api/tasks/", job_views.task_collection, name="task-collection"),
     path("api/tasks/<uuid:task_id>/", job_views.task_detail, name="task-detail"),
     path(

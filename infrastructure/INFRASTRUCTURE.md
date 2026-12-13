@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 13.12.2026:** инфраструктура этапов 0–3.1 работает в Ubuntu VM и проверена контейнерными командами. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Docker Engine 29.10.1, Compose v5.8.1, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 13.12.2026:** инфраструктура этапов 0–5 работает в Ubuntu VM и проверена контейнерными командами. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Docker Engine 29.10.1, Compose v5.8.1, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
