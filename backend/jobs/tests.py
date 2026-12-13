@@ -1,18 +1,29 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from unittest.mock import patch
 
 import psycopg
 from django.contrib.auth import get_user_model
-from django.db import connection, transaction
-from django.test import Client, TestCase, TransactionTestCase
+from django.core.management import call_command
+from django.db import connection, connections, transaction
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from computations.dispatcher import dispatch_task
 
-from .models import Task
-from .services import TaskCreationError, create_task
+from .models import InvalidTaskTransition, Task, TaskMessage
+from .services import (
+    TaskCancellationError,
+    TaskCreationError,
+    cancel_queued_task,
+    complete_task,
+    create_task,
+    interrupt_task,
+    report_task_event,
+)
 
 
 User = get_user_model()
@@ -103,8 +114,104 @@ class TaskApiTests(TestCase):
         self.assertIsNotNone(task.started_at)
         self.assertIsNotNone(task.finished_at)
 
+    def test_progress_and_messages_are_exposed_and_private(self):
+        self.login_owner()
+        task_id = self.post_task(
+            {
+                "task_type": "progress_test",
+                "parameters": {
+                    "steps": 2,
+                    "step_duration_ms": 0,
+                    "fail_at": None,
+                },
+            }
+        ).json()["id"]
+        dispatch_task(task_id)
+
+        detail = self.client.get(reverse("task-detail", kwargs={"task_id": task_id}))
+        self.assertEqual(detail.json()["progress"], 100)
+        messages = self.client.get(
+            reverse("task-messages", kwargs={"task_id": task_id})
+        )
+        self.assertEqual(messages.status_code, 200)
+        self.assertEqual(len(messages.json()["messages"]), 2)
+
+        self.client.force_login(self.other)
+        self.assertEqual(
+            self.client.get(
+                reverse("task-messages", kwargs={"task_id": task_id})
+            ).status_code,
+            404,
+        )
+
+    def test_failed_computation_preserves_prior_messages(self):
+        self.login_owner()
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 3, "step_duration_ms": 0, "fail_at": 2},
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.FAILED)
+        self.assertEqual(task.progress, 67)
+        self.assertEqual(task.messages.count(), 2)
+
+    def test_terminal_task_rejects_late_updates_and_repeat_execution(self):
+        self.login_owner()
+        task = create_task(
+            owner=self.owner,
+            task_type="square",
+            parameters={"value": 4},
+        )
+        dispatch_task(str(task.id))
+        self.assertFalse(report_task_event(task_id=str(task.id), progress=50, message="late"))
+        self.assertFalse(complete_task(str(task.id), {"square": 999}))
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.COMPLETED)
+        self.assertEqual(task.result, {"value": 4, "square": 16})
+        self.assertEqual(TaskMessage.objects.filter(task=task).count(), 1)
+
+    def test_cancel_queued_task_keeps_history_and_blocks_dispatch(self):
+        self.login_owner()
+        task_id = self.post_task(
+            {"task_type": "square", "parameters": {"value": 8}}
+        ).json()["id"]
+        response = self.client.post(reverse("task-cancel", kwargs={"task_id": task_id}))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], Task.Status.CANCELLED)
+        dispatch_task(task_id)
+        task = Task.objects.get(id=task_id)
+        self.assertEqual(task.status, Task.Status.CANCELLED)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT status FROM procrastinate_jobs WHERE id = %s",
+                [task.queue_job_id],
+            )
+            self.assertEqual(cursor.fetchone()[0], "cancelled")
+
+        self.client.force_login(self.other)
+        self.assertEqual(
+            self.client.post(reverse("task-cancel", kwargs={"task_id": task_id})).status_code,
+            404,
+        )
+
 
 class TaskDispatchTests(TestCase):
+    def test_terminal_status_rejects_direct_late_transition(self):
+        owner = User.objects.create_user(username="transition-owner", password="password-123")
+        task = Task.objects.create(
+            owner=owner,
+            task_type="square",
+            module_version="1.0",
+            parameters={"value": 1},
+            status=Task.Status.COMPLETED,
+        )
+        task.status = Task.Status.RUNNING
+        with self.assertRaises(InvalidTaskTransition):
+            task.save(update_fields=("status",))
+
     def test_bad_parameters_are_saved_as_failed_task(self):
         owner = User.objects.create_user(username="worker-owner", password="password-123")
         task = Task.objects.create(
@@ -211,3 +318,198 @@ class AtomicTaskCreationTests(TransactionTestCase):
                     [task.queue_job_id],
                 )
                 self.assertEqual(cursor.fetchone()[0], 1)
+
+
+class ConcurrentAdmissionTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="concurrent-owner", password="password-123")
+        self.other = User.objects.create_user(username="concurrent-other", password="password-123")
+
+    def _concurrent_posts(self, users):
+        barrier = threading.Barrier(len(users))
+        responses = []
+        response_lock = threading.Lock()
+
+        def post(user):
+            connections.close_all()
+            client = Client()
+            client.force_login(user)
+            barrier.wait()
+            response = client.post(
+                reverse("task-collection"),
+                data=json.dumps({"task_type": "square", "parameters": {"value": 1}}),
+                content_type="application/json",
+            )
+            with response_lock:
+                responses.append(response.status_code)
+            connections.close_all()
+
+        threads = [threading.Thread(target=post, args=(user,)) for user in users]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        return responses
+
+    @override_settings(MAX_UNFINISHED_TASKS=20, MAX_UNFINISHED_TASKS_PER_USER=100)
+    def test_global_limit_is_atomic_under_concurrent_posts(self):
+        statuses = self._concurrent_posts([self.owner] * 25)
+        self.assertEqual(statuses.count(201), 20)
+        self.assertEqual(statuses.count(429), 5)
+        self.assertEqual(
+            Task.objects.filter(status__in=(Task.Status.QUEUED, Task.Status.RUNNING)).count(),
+            20,
+        )
+
+    @override_settings(MAX_UNFINISHED_TASKS=20, MAX_UNFINISHED_TASKS_PER_USER=5)
+    def test_per_user_limit_is_atomic_under_concurrent_posts(self):
+        statuses = self._concurrent_posts([self.owner] * 8)
+        self.assertEqual(statuses.count(201), 5)
+        self.assertEqual(statuses.count(429), 3)
+
+    @override_settings(MAX_UNFINISHED_TASKS=1, MAX_UNFINISHED_TASKS_PER_USER=1)
+    def test_terminal_outcomes_release_admission_slots(self):
+        task = create_task(
+            owner=self.owner, task_type="square", parameters={"value": 1}
+        )
+        from jobs.services import claim_task_for_execution
+
+        claim_task_for_execution(str(task.id))
+        complete_task(str(task.id), {"value": 1, "square": 1})
+        next_task = create_task(
+            owner=self.owner, task_type="square", parameters={"value": 2}
+        )
+        from jobs.services import fail_task
+
+        claim_task_for_execution(str(next_task.id))
+        fail_task(str(next_task.id), "controlled failure")
+        third_task = create_task(
+            owner=self.owner, task_type="square", parameters={"value": 3}
+        )
+        cancel_queued_task(task_id=str(third_task.id), owner=self.owner)
+        fourth_task = create_task(
+            owner=self.owner, task_type="square", parameters={"value": 4}
+        )
+        claim_task_for_execution(str(fourth_task.id))
+        interrupt_task(str(fourth_task.id), "controlled interruption")
+        create_task(owner=self.owner, task_type="square", parameters={"value": 5})
+
+
+class ConcurrentExecutionTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="execution-owner", password="password-123")
+
+    def test_two_dispatchers_have_overlapping_execution_intervals(self):
+        tasks = [
+            create_task(
+                owner=self.owner,
+                task_type="progress_test",
+                parameters={"steps": 3, "step_duration_ms": 150, "fail_at": None},
+            )
+            for _ in range(2)
+        ]
+        barrier = threading.Barrier(2)
+        intervals = []
+
+        def run(task):
+            connections.close_all()
+            barrier.wait()
+            started = time.monotonic()
+            dispatch_task(str(task.id))
+            finished = time.monotonic()
+            intervals.append((started, finished))
+            connections.close_all()
+
+        threads = [threading.Thread(target=run, args=(task,)) for task in tasks]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(Task.objects.filter(status=Task.Status.COMPLETED).count(), 2)
+        self.assertLess(max(start for start, _ in intervals), min(end for _, end in intervals))
+
+    def test_concurrent_cancel_and_claim_leave_one_consistent_terminal_state(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+        )
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def cancel():
+            connections.close_all()
+            barrier.wait()
+            try:
+                cancel_queued_task(task_id=str(task.id), owner=self.owner)
+                outcomes.append("cancelled")
+            except TaskCancellationError:
+                outcomes.append("not-cancelled")
+            connections.close_all()
+
+        def run():
+            connections.close_all()
+            barrier.wait()
+            dispatch_task(str(task.id))
+            outcomes.append("dispatched")
+            connections.close_all()
+
+        threads = [threading.Thread(target=cancel), threading.Thread(target=run)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        task.refresh_from_db()
+        self.assertIn(task.status, {Task.Status.CANCELLED, Task.Status.COMPLETED})
+        self.assertNotEqual(task.status, Task.Status.QUEUED)
+
+
+class RecoveryTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="recovery-owner", password="password-123")
+
+    def test_confirmed_stalled_worker_is_interrupted_without_retry(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+        )
+        from jobs.services import claim_task_for_execution
+
+        claim_task_for_execution(str(task.id))
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO procrastinate_workers (last_heartbeat) "
+                "VALUES (NOW() - INTERVAL '120 seconds') RETURNING id"
+            )
+            worker_id = cursor.fetchone()[0]
+            cursor.execute(
+                "UPDATE procrastinate_jobs SET status = 'doing', worker_id = %s "
+                "WHERE id = %s",
+                [worker_id, task.queue_job_id],
+            )
+
+        call_command(
+            "recover_stalled_tasks",
+            "--confirm-worker-failure",
+            "--seconds-since-heartbeat",
+            "30",
+        )
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.INTERRUPTED)
+        self.assertEqual(task.messages.count(), 0)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT status, attempts FROM procrastinate_jobs WHERE id = %s",
+                [task.queue_job_id],
+            )
+            self.assertEqual(cursor.fetchone(), ("failed", 1))
+        self.assertFalse(complete_task(str(task.id), {"late": True}))

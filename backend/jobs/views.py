@@ -10,7 +10,13 @@ from django.views.decorators.http import require_http_methods
 from computations.registry import get_computation
 
 from .models import Task
-from .services import TaskCreationError, create_task
+from .services import (
+    TaskCancellationError,
+    TaskCreationError,
+    TaskLimitExceeded,
+    cancel_queued_task,
+    create_task,
+)
 
 
 def _authentication_required(request):
@@ -26,6 +32,7 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         "module_version": task.module_version,
         "parameters": task.parameters,
         "status": task.status,
+        "progress": task.progress,
         "result": task.result,
         "error": task.error,
         "created_at": task.created_at.isoformat(),
@@ -80,6 +87,8 @@ def task_collection(request):
             task_type=task_type,
             parameters=parameters,
         )
+    except TaskLimitExceeded as exc:
+        return JsonResponse({"error": str(exc)}, status=429)
     except TaskCreationError as exc:
         return JsonResponse({"error": str(exc)}, status=503)
     return JsonResponse({"id": str(task.id), "status": task.status}, status=201)
@@ -93,4 +102,41 @@ def task_detail(request, task_id):
     task = Task.objects.filter(owner=request.user, id=task_id).first()
     if task is None:
         return JsonResponse({"error": "Task not found."}, status=404)
+    return JsonResponse(_serialize_task(task))
+
+
+@require_http_methods(["GET"])
+def task_messages(request, task_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    task = Task.objects.filter(owner=request.user, id=task_id).first()
+    if task is None:
+        return JsonResponse({"error": "Task not found."}, status=404)
+    return JsonResponse(
+        {
+            "messages": [
+                {
+                    "id": message.id,
+                    "created_at": message.created_at.isoformat(),
+                    "text": message.text,
+                    "progress": message.progress,
+                }
+                for message in task.messages.all()
+            ]
+        }
+    )
+
+
+@require_http_methods(["POST"])
+def task_cancel(request, task_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    try:
+        task = cancel_queued_task(task_id=str(task_id), owner=request.user)
+    except TaskCancellationError as exc:
+        if str(exc) == "Task not found.":
+            return JsonResponse({"error": "Task not found."}, status=404)
+        return JsonResponse({"error": str(exc)}, status=409)
     return JsonResponse(_serialize_task(task))

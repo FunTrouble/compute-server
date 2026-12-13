@@ -16,4 +16,14 @@ urlpatterns = [
     path("health/", health),
     path("api/tasks/", job_views.task_collection, name="task-collection"),
     path("api/tasks/<uuid:task_id>/", job_views.task_detail, name="task-detail"),
+    path(
+        "api/tasks/<uuid:task_id>/messages/",
+        job_views.task_messages,
+        name="task-messages",
+    ),
+    path(
+        "api/tasks/<uuid:task_id>/cancel/",
+        job_views.task_cancel,
+        name="task-cancel",
+    ),
 ]

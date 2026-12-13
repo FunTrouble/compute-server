@@ -2,47 +2,47 @@ from __future__ import annotations
 
 import logging
 
-from django.db import transaction
-from django.utils import timezone
-
-from .registry import get_computation
+from .registry import ComputationReporter, get_computation
 
 logger = logging.getLogger(__name__)
 
 
 def dispatch_task(task_id: str) -> None:
-    """Load a user Task, execute its registered computation, and persist its outcome."""
+    """Claim, execute and persist one user Task without automatic retries."""
 
-    from jobs.models import Task
+    from jobs.services import claim_task_for_execution, complete_task, fail_task
 
-    try:
-        with transaction.atomic():
-            task = Task.objects.select_for_update().get(id=task_id)
-            if task.status != Task.Status.QUEUED:
-                return
-            task.status = Task.Status.RUNNING
-            task.started_at = timezone.now()
-            task.save(update_fields=("status", "started_at"))
-    except Task.DoesNotExist:
-        logger.error("Cannot dispatch missing Task %s", task_id)
+    task = claim_task_for_execution(task_id)
+    if task is None:
         return
 
     computation = get_computation(task.task_type)
+    reporter: ComputationReporter = DatabaseComputationReporter(str(task.id))
     try:
         if computation is None:
             raise ValueError(f"Unknown task type: {task.task_type}")
-        result = computation.run(task.parameters)
+        result = computation.run(task.parameters, reporter)
     except Exception as exc:  # computation failures become user-visible Task failures
         logger.exception("Task %s failed", task_id)
-        Task.objects.filter(id=task_id, status=Task.Status.RUNNING).update(
-            status=Task.Status.FAILED,
-            error=str(exc)[:4000],
-            finished_at=timezone.now(),
-        )
+        fail_task(task_id, str(exc))
         return
 
-    Task.objects.filter(id=task_id, status=Task.Status.RUNNING).update(
-        status=Task.Status.COMPLETED,
-        result=result,
-        finished_at=timezone.now(),
-    )
+    # A recovery command may have marked this execution interrupted. The
+    # conditional update makes a late result harmless and preserves history.
+    complete_task(task_id, result)
+
+
+class DatabaseComputationReporter:
+    """Persist computation events through the jobs module's single interface."""
+
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+
+    def report(self, *, progress: int | None = None, message: str | None = None) -> bool:
+        from jobs.services import report_task_event
+
+        return report_task_event(
+            task_id=self.task_id,
+            progress=progress,
+            message=message,
+        )

@@ -6,6 +6,13 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _positive_int_setting(name: str, default: int) -> int:
+    value = int(os.environ.get(name, default))
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 DEBUG = os.environ.get("DJANGO_DEBUG", "False").lower() in {
     "1",
@@ -118,8 +125,18 @@ LOGGING = {
 # The task module is imported explicitly because it lives in the technical
 # Django config package and is not a standalone business application yet.
 PROCRASTINATE_IMPORT_PATHS = ["computations.tasks"]
+PROCRASTINATE_STALLED_WORKER_TIMEOUT = float(
+    os.environ.get("PROCRASTINATE_STALLED_WORKER_TIMEOUT", "30")
+)
 PROCRASTINATE_WORKER_DEFAULTS = {
     "queues": ["default"],
     "concurrency": 1,
     "wait": True,
+    "update_heartbeat_interval": 10.0,
+    "stalled_worker_timeout": PROCRASTINATE_STALLED_WORKER_TIMEOUT,
 }
+
+MAX_UNFINISHED_TASKS = _positive_int_setting("MAX_UNFINISHED_TASKS", 20)
+MAX_UNFINISHED_TASKS_PER_USER = _positive_int_setting(
+    "MAX_UNFINISHED_TASKS_PER_USER", 5
+)

@@ -2,6 +2,11 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
+
+
+class InvalidTaskTransition(ValueError):
+    """Raised when a Task status change violates the lifecycle contract."""
 
 
 class Task(models.Model):
@@ -10,6 +15,27 @@ class Task(models.Model):
         RUNNING = "running", "Running"
         COMPLETED = "completed", "Completed"
         FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+        INTERRUPTED = "interrupted", "Interrupted"
+
+    TERMINAL_STATUSES = frozenset(
+        {
+            Status.COMPLETED,
+            Status.FAILED,
+            Status.CANCELLED,
+            Status.INTERRUPTED,
+        }
+    )
+    ALLOWED_TRANSITIONS = {
+        Status.QUEUED: frozenset({Status.RUNNING, Status.CANCELLED}),
+        Status.RUNNING: frozenset(
+            {Status.COMPLETED, Status.FAILED, Status.INTERRUPTED}
+        ),
+        Status.COMPLETED: frozenset(),
+        Status.FAILED: frozenset(),
+        Status.CANCELLED: frozenset(),
+        Status.INTERRUPTED: frozenset(),
+    }
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey(
@@ -25,6 +51,7 @@ class Task(models.Model):
         choices=Status.choices,
         default=Status.QUEUED,
     )
+    progress = models.PositiveSmallIntegerField(null=True, blank=True)
     result = models.JSONField(null=True, blank=True)
     error = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -40,6 +67,55 @@ class Task(models.Model):
             models.Index(fields=("owner", "created_at")),
             models.Index(fields=("status",)),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(progress__isnull=True) | Q(progress__range=(0, 100)),
+                name="jobs_task_progress_0_100",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and not self._state.adding:
+            previous_status = type(self).objects.filter(pk=self.pk).values_list(
+                "status", flat=True
+            ).first()
+            if previous_status is None:
+                raise InvalidTaskTransition(f"Task {self.pk} does not exist.")
+            if self.status != previous_status:
+                allowed = self.ALLOWED_TRANSITIONS[previous_status]
+                if self.status not in allowed:
+                    raise InvalidTaskTransition(
+                        f"Cannot change Task {self.pk} from {previous_status} "
+                        f"to {self.status}."
+                    )
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.id} ({self.task_type}, {self.status})"
+
+
+class TaskMessage(models.Model):
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="messages")
+    created_at = models.DateTimeField(auto_now_add=True)
+    text = models.TextField()
+    progress = models.PositiveSmallIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("id",)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(progress__isnull=True) | Q(progress__range=(0, 100)),
+                name="jobs_taskmessage_progress_0_100",
+            )
+        ]
+
+
+class TaskAdmissionLock(models.Model):
+    """Singleton row used to serialize concurrent admission checks."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "task admission lock"
+        verbose_name_plural = "task admission lock"
