@@ -255,6 +255,8 @@ def dispatch_task(task_id: str, queue_job_id: int | None = None) -> None:
         timeout_task,
     )
 
+    # Direct calls and Procrastinate calls use the same atomic one-time claim;
+    # the latter additionally supplies the pre-reserved queue job id.
     task = claim_task_for_execution(task_id, queue_job_id=queue_job_id)
     if task is None:
         return

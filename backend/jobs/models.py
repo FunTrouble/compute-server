@@ -69,6 +69,7 @@ class Task(models.Model):
     overtake_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
+    execution_claimed_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     # This is deliberately not a ForeignKey: the ID belongs to Procrastinate's
     # internal queue table and is only a correlation value for this MVP.

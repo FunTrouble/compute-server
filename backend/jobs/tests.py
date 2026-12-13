@@ -114,6 +114,7 @@ class TaskApiTests(TestCase):
         self.assertEqual(task.status, Task.Status.COMPLETED)
         self.assertEqual(task.result, {"value": 7, "square": 49})
         self.assertIsNotNone(task.started_at)
+        self.assertIsNotNone(task.execution_claimed_at)
         self.assertIsNotNone(task.finished_at)
 
     def test_progress_and_messages_are_exposed_and_private(self):
@@ -483,6 +484,71 @@ class ConcurrentExecutionTests(TransactionTestCase):
         self.assertNotEqual(task.status, Task.Status.QUEUED)
 
 
+class ClaimConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            username="claim-concurrency-owner", password="password-123"
+        )
+
+    def test_same_running_task_and_queue_job_are_claimed_only_once(self):
+        """Regression: two dispatchers must not both receive execution permission."""
+
+        from django.utils import timezone
+
+        from jobs.services import claim_task_for_execution
+
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 1, "step_duration_ms": 0, "fail_at": None},
+        )
+        Task.objects.filter(id=task.id).update(
+            status=Task.Status.RUNNING,
+            started_at=timezone.now(),
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE procrastinate_jobs SET status = 'doing' WHERE id = %s",
+                [task.queue_job_id],
+            )
+
+        barrier = threading.Barrier(2)
+        results = []
+        backend_pids = []
+        results_lock = threading.Lock()
+
+        def claim():
+            connections.close_all()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    backend_pid = cursor.fetchone()[0]
+                with results_lock:
+                    backend_pids.append(backend_pid)
+                barrier.wait()
+                granted = claim_task_for_execution(
+                    str(task.id), queue_job_id=task.queue_job_id
+                )
+                with results_lock:
+                    results.append(granted is not None)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=claim) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(len(set(backend_pids)), 2)
+        self.assertEqual(sum(results), 1)
+        task.refresh_from_db()
+        self.assertIsNotNone(task.execution_claimed_at)
+
+
 class RecoveryTests(TransactionTestCase):
     reset_sequences = True
 
@@ -498,6 +564,9 @@ class RecoveryTests(TransactionTestCase):
         from jobs.services import claim_task_for_execution
 
         claim_task_for_execution(str(task.id))
+        task.refresh_from_db()
+        claimed_at = task.execution_claimed_at
+        self.assertIsNotNone(claimed_at)
         with connection.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO procrastinate_workers (last_heartbeat) "
@@ -520,6 +589,7 @@ class RecoveryTests(TransactionTestCase):
         )
         task.refresh_from_db()
         self.assertEqual(task.status, Task.Status.INTERRUPTED)
+        self.assertEqual(task.execution_claimed_at, claimed_at)
         self.assertEqual(task.messages.count(), 0)
         with connection.cursor() as cursor:
             cursor.execute(
@@ -668,6 +738,7 @@ class Stage31ApiAndStateTests(TestCase):
         resumed = resume_task(parent=parent, owner=self.owner, time_limit_seconds=None)
         self.assertEqual(resumed.parent_task_id, parent.id)
         self.assertEqual(resumed.checkpoint, parent.checkpoint)
+        self.assertIsNone(resumed.execution_claimed_at)
         dispatch_task(str(resumed.id))
         resumed.refresh_from_db()
         self.assertEqual(resumed.status, Task.Status.COMPLETED)

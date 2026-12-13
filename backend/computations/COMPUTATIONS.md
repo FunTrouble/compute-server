@@ -42,7 +42,7 @@ Checkpoint — собственный формат зарегистрирова�
 
 ## Procrastinate
 
-`computations.tasks.process_task` получает UUID и внутренний Procrastinate context с подтверждённым queue job id; диспетчер не запускает уже `running` Task без такого подтверждения. Планировщик переопределяет `JobManager.fetch_job()` с PostgreSQL-атомарным резервированием; отдельной очереди нет. `square` infrastructure job остаётся обычной Procrastinate job.
+`computations.tasks.process_task` получает UUID и внутренний Procrastinate context с подтверждённым queue job id; dispatcher атомарно выдаёт право выполнения только одному вызову через `Task.execution_claimed_at` и не запускает повторно уже claimed `running` Task. Планировщик переопределяет `JobManager.fetch_job()` с PostgreSQL-атомарным резервированием; отдельной очереди нет. `square` infrastructure job остаётся обычной Procrastinate job.
 
 ## Критерии готовности
 

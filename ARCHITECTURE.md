@@ -29,7 +29,7 @@ PostgreSQL хранит и предметные таблицы, и внутре�
 1. POST проверяет JSON, владельца/сессию, task type и необязательный положительный `time_limit_seconds`.
 2. `transaction.atomic()` блокирует singleton `TaskAdmissionLock`, проверяет global 20/per-user 5, создаёт `Task` и Procrastinate `process_task` с одним UUID, записывает `queue_job_id` и commit-ит обе записи.
 3. `PriorityJobManager.fetch_job()` блокирует ту же строку, выбирает и резервирует согласованную пару Task/job. При выборе Task сразу становится `running`; `started_at` — момент reservation.
-4. Dispatcher выбирает registry computation. Reporter пишет progress/message/partial result/checkpoint только при `running`; terminal update условен.
+4. Dispatcher атомарно получает одно execution-разрешение через `Task.execution_claimed_at`, затем выбирает registry computation. Reporter пишет progress/message/partial result/checkpoint только при `running`; terminal update условен.
 5. Результат завершает Task в `completed`; ошибка — `failed`; отмена — `cancelled`; подтверждённая потеря — `interrupted`; исчерпанный budget — `timed_out`.
 
 ## Планирование и конкурентность
@@ -50,7 +50,7 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 Бюджет расходуется с reservation и контролируется monotonic clock. Ограниченная задача исполняется в дочернем процессе, который получает `PR_SET_PDEATHSIG`; worker принимает events и завершает child на deadline. Timeout сохраняет последнее уже committed состояние, ставит `finished_at`, освобождает worker, не создаёт retry и не оставляет дочерний процесс. Внутренний Procrastinate job после корректного dispatcher return — `succeeded`, а пользовательский Task — `timed_out`; эти статусы не обязаны совпадать.
 
-Точность остановки ограничена polling, ограниченным размером batches IPC, PostgreSQL и планированием ОС; SLA до миллисекунды не заявляется. Worker дожидается завершения/принудительно завершает child до освобождения queue slot. Отсутствие heartbeat не считается доказательством отказа: recovery требует `--confirm-worker-failure` и адресный `--worker-id` либо `--job-id`, проверяет job/Task/worker и не удаляет checkpoint.
+Точность остановки ограничена polling, ограниченным размером batches IPC, PostgreSQL и планированием ОС; SLA до миллисекунды не заявляется. Worker дожидается завершения/принудительно завершает child до освобождения queue slot. Recovery сохраняет `execution_claimed_at` и не выдаёт повторное execution-разрешение. Отсутствие heartbeat не считается доказательством отказа: recovery требует `--confirm-worker-failure` и адресный `--worker-id` либо `--job-id`, проверяет job/Task/worker и не удаляет checkpoint.
 
 ## Следующие этапы
 

@@ -149,9 +149,11 @@ def claim_task_for_execution(task_id: str, queue_job_id: int | None = None) -> T
                 # by PriorityJobManager before dispatch.  Do not silently
                 # turn a stale or mismatched reservation into execution.
                 return None
+            claimed_at = timezone.now()
             task.status = Task.Status.RUNNING
             task.started_at = timezone.now()
-            task.save(update_fields=("status", "started_at"))
+            task.execution_claimed_at = claimed_at
+            task.save(update_fields=("status", "started_at", "execution_claimed_at"))
             return task
         if task.status != Task.Status.RUNNING or queue_job_id is None:
             return None
@@ -166,6 +168,16 @@ def claim_task_for_execution(task_id: str, queue_job_id: int | None = None) -> T
             queue_row = cursor.fetchone()
         if queue_row is None or queue_row[0] != "doing":
             return None
+        claimed_at = timezone.now()
+        updated = Task.objects.filter(
+            id=task.id,
+            status=Task.Status.RUNNING,
+            queue_job_id=queue_job_id,
+            execution_claimed_at__isnull=True,
+        ).update(execution_claimed_at=claimed_at)
+        if not updated:
+            return None
+        task.execution_claimed_at = claimed_at
         return task
 
 
@@ -369,6 +381,8 @@ def reconcile_interrupted_task(
             task.status = Task.Status.RUNNING
             task.started_at = timezone.now()
             task.save(update_fields=("status", "started_at"))
+            # A recovery transition is not an execution claim. Preserve a
+            # claim already made by a dispatcher and never create a new one.
         task.status = Task.Status.INTERRUPTED
         task.error = error[:4000]
         task.finished_at = timezone.now()
