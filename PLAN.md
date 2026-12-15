@@ -1,10 +1,10 @@
 # План разработки и фактический статус
 
-**Версия:** 4.1 · **дата:** 15.12.2026 · **исполнитель:** один разработчик
+**Версия:** 4.1 · **дата:** 15.12.2026 · **исполнитель:** Настя
 
 **Бюджет:** целевой 20–40 часов. Детализированная оценка этапов 0–7 — **без подтверждённой оценки этапа 7**; при жёстком сроке сокращаем необязательные улучшения, не маскируя невыполненные требования.
 
-**Текущий статус:** этап 8 **завершён с ограничением GUI**. Этапы 0–8 реализованы и проверены контейнерно/live HTTP; интегрированный браузерный инструмент недоступен. Этап 9 не начинался.
+**Текущий статус:** автоматизированная часть этапа 9 **завершена с ограничением ручной GUI-приёмки**. Этапы 0–8 реализованы, полный набор из 81 теста и финальные контейнерные/live HTTP-проверки успешны; ручной Windows GUI-прогон ещё не выполнен.
 
 ## Правила этапов
 
@@ -51,7 +51,7 @@
 
 ## Этап 1. Минимальная инфраструктура
 
-**Цель:** запустить `web`, `db`, `worker` и проверить фоновые вычисления без пользовательского API.
+**Цель:** запустить `web`, `db`, `worker` и проверить фоновые вычисления без API приложения.
 
 - [x] Проверить совместимость на уровне установки и импорта и **зафиксировать версии** Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9; результат установки зафиксирован в `requirements.txt` (подэтап 1.1).
 - [x] Создать Django-проект, настроить `backend/accounts` и `AUTH_USER_MODEL` на основе `AbstractUser` **до первых миграций**; каркас проверен в контейнере, первая миграция создана, но не применена (подэтап 1.2).
@@ -63,7 +63,7 @@
 
 **Приёмка:** из репозитория собираются контейнеры, база принимает соединения, миграции проходят, management command добавляет job, worker выполняет его, данные не исчезают при штатном рестарте.
 
-**Не делаем:** пользовательскую `Task`, API, масштабирование до двух workers, RBAC, публичное развёртывание.
+**Не делаем:** прикладную `Task`, API, масштабирование до двух workers, RBAC, публичное развёртывание.
 
 ## Этап 2. Модель задач и JSON API
 
@@ -137,7 +137,7 @@
 ## Этап 6. Интеграционные тесты и стабилизация
 
 - [x] Полный существующий Django-набор (`accounts`, `jobs`, `ui`) и регрессионная проверка UI: 58 тестов, `OK`.
-- [x] Расширенный сценарий регистрации, создания, прогресса, результата, повторного входа и истории выполнен через live HTTP; базовый GUI-сценарий ранее подтверждён пользователем, полный GUI-инструмент недоступен.
+- [x] Расширенный сценарий регистрации, создания, прогресса, результата, повторного входа и истории выполнен через live HTTP; базовый GUI-сценарий ранее подтверждён Настей, полный GUI-инструмент недоступен.
 - [x] Проверки 20 незавершённых задач, двух workers, конкурентного создания и параллельного выполнения.
 - [x] Проверены перезапуск контейнеров и аварийная остановка worker; автоповтор прерванной queue job отсутствует.
 - [x] Проверены сохранность volume и отдельные backup/restore PostgreSQL во временной БД.
@@ -178,11 +178,11 @@
 - [x] Кабинет со сводкой статусов, поиском по имени, статус-фильтром, русскими названиями вычислителей, прогрессом, бюджетом, техническими details, повтором, подтверждением отмены, connection recovery и точным JSON-download.
 - [x] Общий стиль Canvas/slider/controls, автоматический и ручной режимы, регрессии MAX_TASK_FRAMES и финального кадра.
 - [x] Проверки CSRF, прав владельца, миграций, Docker build, live HTTP, двух workers и полного контейнерного набора тестов.
-- [ ] Полный GUI-сценарий от регистрации до кабинета, задачи и Canvas — браузерный инструмент вернул `openBrowserPage failed`; live HTTP проверен. SMTP delivery и этап 9 не выполнялись.
+- [ ] Полный GUI-сценарий от регистрации до кабинета, задачи и Canvas — интегрированный браузерный инструмент недоступен; live HTTP проверен, ручной Windows-прогон вынесен в приёмку этапа 9. SMTP delivery не является блокером локального MVP.
 
 ## Этап 9. Финальное тестирование и подготовка к демонстрации
 
-Запланирован после этапа 8. Включает полный регрессионный набор, финальные live HTTP/GUI-проверки и демонстрационную инструкцию.
+Автоматизированная часть выполнена: полный регрессионный набор, финальные live HTTP/инфраструктурные проверки, исправление подтверждённых дефектов и демонстрационная инструкция готовы. Открыта только ручная GUI-приёмка в Windows-браузере; до её завершения этап не считается полностью закрытым.
 
 ## После этапа 9 (согласованные требования, но за рамками MVP)
 
@@ -226,7 +226,7 @@
 - Docker-образы `python:3.12.16-slim-bookworm` и `postgres:17.12-bookworm` успешно загружены; после загрузки образов свободно 17 ГБ. Образ PostgreSQL загружен, но сама СУБД ещё не запускалась.
 - В [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md) зафиксированы согласованные версии Python 3.12.16, PostgreSQL 17.12 и Python-пакетов; проверка интеграции с PostgreSQL ещё не выполнялась.
 - Все 13 пакетов установились успешно.
-- Согласованный порядок работы: Codex изменяет файлы проекта, пользователь выполняет Docker-команды через `sudo` в обычном терминале Ubuntu.
+- Согласованный порядок работы: Codex изменяет файлы проекта, Настя выполняет Docker-команды через `sudo` в обычном терминале Ubuntu.
 - На момент проверки подэтапа 1.1 были проверены `git diff` и `git status`; commit и push не выполнялись.
 - Не проверены интеграция Django с PostgreSQL, сборка и запуск `web`/`db`/`worker`, миграции и выполнение фоновой задачи. Этап 1 полностью не завершён.
 
@@ -264,7 +264,7 @@
 - Обновлены [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`backend/jobs/JOBS.md`](backend/jobs/JOBS.md), [`backend/computations/COMPUTATIONS.md`](backend/computations/COMPUTATIONS.md), [`backend/ui/UI.md`](backend/ui/UI.md) и [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md). Прежняя нумерация 6.1 заменена на этап 7; добавлены этапы 8 и 9.
 - Проверено: `docker compose build --pull=false`; миграция; `manage.py check`; `makemigrations --check --dry-run` (`No changes detected`); `python3 -m compileall -q backend`; `git diff --check`.
 - Проверено на момент этапа 7: полный контейнерный набор `manage.py test accounts jobs ui -v 1 --noinput` — 69 тестов, `OK`; отдельный bounded-child timeout/resume тест — `OK`.
-- Проверено live HTTP: регистрация/вход, создание и завершение трёх модулей, точный factorial без потери цифр, список/отдельный кадр, owner isolation `404`, повторный login, restart web/workers и сохранность 4 кадров Серпинского. Синтетические пользователи и задачи удалены адресно; постоянный volume не удалялся.
+- Проверено live HTTP: регистрация/вход, создание и завершение трёх модулей, точный factorial без потери цифр, список/отдельный кадр, owner isolation `404`, повторный login, restart web/workers и сохранность 4 кадров Серпинского. Синтетические пользователи приложения и задачи удалены адресно; постоянный volume не удалялся.
 - Проверено: Docker Engine 29.10.1; `db` healthy, `web` и два workers оставлены запущенными; `/health/` вернул `200 ok`. `check --deploy` сохранил четыре ожидаемых предупреждения локального HTTP MVP.
 - На момент этапа 7 GUI-инструмент был недоступен; его ограничение закрыто проверкой этапа 8 ниже.
 
@@ -289,7 +289,7 @@
 - Проверено: jobs `id=1..4` поставлены командой, выполнены worker и имеют в PostgreSQL `status=succeeded`, `attempts=1`; для `id=4` `task_name=computations.tasks.square`, аргумент `15`, результат `225` подтверждён логом worker.
 - Проверено: при остановленном worker job `id=3` оставалась `todo` с `attempts=0`; после запуска worker стала `succeeded`, лог содержит `value=14 square=196`.
 - Проверено: после `docker compose down` и повторного `up -d` без удаления volume все три ранее успешные jobs сохранились в PostgreSQL. `docker image inspect` и проверка содержимого образа не нашли `.env` или локальные секреты.
-- Этап 2 не начат: пользовательская `Task`, HTTP API, RBAC, UI, прогресс, лимиты и реальные вычислительные модули не реализовывались.
+- Этап 2 не начат: прикладная `Task`, HTTP API, RBAC, UI, прогресс, лимиты и реальные вычислительные модули не реализовывались.
 
 **13.12.2026 / этап 2 / без commit.**
 
@@ -309,9 +309,9 @@
 - Реальная проверка Compose: `docker compose up -d --scale worker=2` поднял два worker с `concurrency=1`; два HTTP `progress_test` перекрывались (`started_at` 14:03:18.660/18.827, `finished_at` 14:03:20.038/20.161), сообщения и progress=100 вернулись через API. HTTP 6-й POST одного пользователя получил `429`, пять ожидающих POST отменены через API с `200`.
 - Реальная аварийная проверка: `SIGKILL` `compute-server-worker-1` оставил Task с progress=5 в `running`, второй worker завершил свою задачу и забрал третью из `todo`; после heartbeat timeout команда с `--confirm-worker-failure` перевела ровно потерянный job в `failed` (attempts=1) и Task в `interrupted`, сохранила progress=5, а две задачи живого worker завершились `completed`. Автоповтор не выполнялся; контейнер killed worker имел `Exited (137)`, затем Compose был восстановлен до двух работающих workers.
 - Контракты обновлены в [`backend/jobs/JOBS.md`](backend/jobs/JOBS.md), [`backend/computations/COMPUTATIONS.md`](backend/computations/COMPUTATIONS.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md) и [`README.md`](README.md). Следующий этап после отдельной приёмки — регистрация/RBAC (этап 4).
-- После финальной проверки пользователь выполнил `git push origin main`; локальный `HEAD` и tracking ref `origin/main` указывают на `a22c5b1`. Push из сессии Codex повторно не выполнялся из-за недоступного SSH-ключа.
+- После финальной проверки Настя выполнила `git push origin main`; локальный `HEAD` и tracking ref `origin/main` указывают на `a22c5b1`. Push из сессии Codex повторно не выполнялся из-за недоступного SSH-ключа.
 
-**13.12.2026 / этап 3.1 / без commit (изменения оставлены в рабочем дереве по инструкции пользователя).**
+**13.12.2026 / этап 3.1 / без commit (изменения оставлены в рабочем дереве по инструкции Насти).**
 
 - Добавлены migration `0004_task_planning_and_checkpoints`, `time_limit_seconds`, `overtake_count`, `partial_result`, `checkpoint`, `checkpoint_updated_at`, `parent_task` и `timed_out`.
 - Реализован `PriorityJobManager` для Procrastinate 3.12.0: один PostgreSQL reservation-запрос с общей блокировкой, budget/FIFO-планированием, атомарным увеличением обгонов и защитой `MAX_OVERTAKES=5`; отмена берёт тот же lock.
@@ -321,7 +321,7 @@
 - Ограничения: точность timeout ограничена polling/IPC/ОС, не до миллисекунд; resume поддерживают только зарегистрированные вычислители с валидатором checkpoint; backup/restore и браузерные страницы не входят в этап 3.1.
 - Контракты обновлены в [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`backend/jobs/JOBS.md`](backend/jobs/JOBS.md), [`backend/computations/COMPUTATIONS.md`](backend/computations/COMPUTATIONS.md), [`backend/ui/UI.md`](backend/ui/UI.md) и [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md).
 
-**13.12.2026 / этап 4 / без commit (изменения оставлены в рабочем дереве по инструкции пользователя).**
+**13.12.2026 / этап 4 / без commit (изменения оставлены в рабочем дереве по инструкции Насти).**
 
 - Реализованы регистрация через `UserCreationForm` с необязательным email и стандартными валидаторами, стандартные `LoginView`/`LogoutView`, Django-сессии и минимальные auth-шаблоны по маршрутам `/accounts/register/`, `/accounts/login/`, `/accounts/logout/`; logout принимает только POST.
 - Добавлены группы `User`/`Admin`, ограниченная форма ролей и синхронизация разрешений `Admin` после `post_migrate`. Регистрация не принимает административные поля и выдаёт только обычную роль.
@@ -352,6 +352,20 @@
 - На реальном PostgreSQL проверены лимиты 5 на пользователя и 20 глобально; 21-я задача отклонена. Два workers выполнили задачи параллельно; scheduler сначала выбрал меньший budget, старой задаче зафиксирован один обгон.
 - Проверен штатный restart без удаления volume: `db` healthy, web health `ok`, два workers `Up`, данные/checkpoints сохранены. При `kill` worker-1 второй worker завершил отдельную задачу; recovery перевёл потерянную задачу в `interrupted`, queue job — в `failed` с `attempts=1`, checkpoint сохранён, resume завершился результатом `{"steps":100,"completed":true}`.
 - Backup/restore выполнены штатными `pg_dump`/`pg_restore` во временную БД: dump 102484 байта, counts до/после `25|82|281|88`, checkpoint interrupted-задачи восстановлен. Временная БД удалена, backup-файл не оставлен в Git.
-- Проверено без раскрытия секретов: `DJANGO_DEBUG=False`, `DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1`; опубликован только `127.0.0.1:8000`, PostgreSQL наружу не опубликован. Синтетические stage6-пользователи и задачи удалены адресно (`0/0` осталось); пользовательские данные и volume не удалялись.
-- Полный GUI-прогон через `openBrowserPage` не выполнен: инструмент вернул `openBrowserPage failed`. Базовые регистрация, вход, создание `square` и получение результата подтверждены пользователем в Windows-браузере; расширенный сценарий подтверждён HTTP.
+- Проверено без раскрытия секретов: `DJANGO_DEBUG=False`, `DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1`; опубликован только `127.0.0.1:8000`, PostgreSQL наружу не опубликован. Синтетические пользователи приложения и задачи stage6 удалены адресно (`0/0` осталось); данные пользователей приложения и volume не удалялись.
+- Полный GUI-прогон через `openBrowserPage` не выполнен: инструмент вернул `openBrowserPage failed`. Базовые регистрация, вход, создание `square` и получение результата подтверждены Настей в Windows-браузере; расширенный сценарий подтверждён HTTP.
 - Межмодульные правила планирования не изменялись. Историческая запись использовала прежнюю нумерацию; актуальное имя следующего этапа — этап 7.
+
+**15.12.2026 / этап 9 / автоматизированная часть завершена; без commit.**
+
+- Исправлены только подтверждённые дефекты: в [`backend/ui/static/ui/task_create.js`](backend/ui/static/ui/task_create.js) поле `prime_check` больше не скрывается; пустые демонстрационные задержки в UI становятся `step_duration_ms=0`; `RussianPasswordChangeForm` сохраняет пробелы по краям пароля через `strip=False`.
+- Добавлены регрессионные проверки в [`backend/ui/tests.py`](backend/ui/tests.py) и [`backend/accounts/tests.py`](backend/accounts/tests.py): сопоставление prime-полей, пустые задержки для четырёх модулей, repeat-параметры и password-change с пробелами. Полный набор `docker compose exec -T web python backend/manage.py test accounts jobs ui -v 1 --noinput` — **81 тест, `OK`**.
+- Подтверждены тестами и live HTTP: регистрация, login/logout, password change/reset, CSRF и owner/access isolation; математическая корректность пяти вычислителей; атомарность создания; два workers (live overlap `20:04:19.233–20:04:21.156` и `20:04:19.361–20:04:21.193` UTC); лимиты 5/20, priorities/FIFO/MAX_OVERTAKES=5; cancel queued; timeout/checkpoint/resume; frames/API/limits/final frame; exact JSON download; search/filter/repeat; polling/connection recovery contract.
+- Выполнены `docker compose build --pull=false`, `docker compose run --rm migrate` (`No migrations to apply`), `makemigrations --check --dry-run` (`No changes detected`), `manage.py check` (без замечаний), `docker compose config --quiet`, `/health/` (`200 ok`) и `manage.py check --deploy` (ровно четыре ожидаемых предупреждения локального HTTP MVP).
+- Live HTTP на живых Compose создал синтетического пользователя приложения и по одной задаче каждого типа: все пять завершились `completed`; проверены CSRF `403`, Guest `401`, frames, точный factorial download, search/filter/repeat и пароль с пробелами. Синтетический пользователь приложения удалён адресно.
+- Выполнен штатный `docker compose restart db web worker` без удаления volume: counts до/после совпали (`users=9`, `tasks=29`, `messages=105`, `frames=0`, `queue_jobs=44`, `active_tasks=0`); после restart `db` healthy, `/health/` — `200`, два worker — `Up`.
+- Обновлены [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`backend/accounts/ACCOUNTS.md`](backend/accounts/ACCOUNTS.md), [`backend/ui/UI.md`](backend/ui/UI.md) и [`infrastructure/INFRASTRUCTURE.md`](infrastructure/INFRASTRUCTURE.md). В [`README.md`](README.md) добавлены демонстрационный сценарий и GUI-чеклист с ожидаемыми результатами.
+- Длительные fault-injection и backup/restore этапа 6 повторно не выполнялись, поскольку их механизмы не менялись. Реальная SMTP-доставка не проверялась и не блокирует локальный MVP.
+- Остаётся незакрытым критерий ручной Windows GUI-приёмки: визуальный layout, интерактивное скрытие/показ полей, Canvas, фактическое восстановление polling после обрыва сети и UX password flows должна проверить Настя в браузере. Commit/push не выполнялись; рабочее дерево содержит изменения этапа 9.
+
+Критерии этапа 9: **автоматизированная часть выполнена, ручная часть не выполнена; этап 9 полностью завершённым не считается**.

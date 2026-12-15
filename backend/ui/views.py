@@ -52,29 +52,32 @@ def _can_resume(task: Task) -> bool:
 
 
 def _task_payload(form: TaskCreateForm) -> dict:
+    def duration_or_zero(value):
+        return 0 if value is None else value
+
     task_type = form.cleaned_data["task_type"]
     if task_type == "square":
         parameters = {"value": form.cleaned_data["square_value"]}
     elif task_type == "progress_test":
         parameters = {
             "steps": form.cleaned_data["steps"],
-            "step_duration_ms": form.cleaned_data["step_duration_ms"],
+            "step_duration_ms": duration_or_zero(form.cleaned_data["step_duration_ms"]),
             "fail_at": form.cleaned_data["fail_at"],
         }
     elif task_type == "factorial":
         parameters = {
             "n": form.cleaned_data["factorial_n"],
-            "step_duration_ms": form.cleaned_data["factorial_step_duration_ms"],
+            "step_duration_ms": duration_or_zero(form.cleaned_data["factorial_step_duration_ms"]),
         }
     elif task_type == "prime_check":
         parameters = {
             "number": form.cleaned_data["prime_number"],
-            "step_duration_ms": form.cleaned_data["prime_step_duration_ms"],
+            "step_duration_ms": duration_or_zero(form.cleaned_data["prime_step_duration_ms"]),
         }
     else:
         parameters = {
             "depth": form.cleaned_data["sierpinski_depth"],
-            "step_duration_ms": form.cleaned_data["sierpinski_step_duration_ms"],
+            "step_duration_ms": duration_or_zero(form.cleaned_data["sierpinski_step_duration_ms"]),
         }
     return {
         "name": form.cleaned_data["name"].strip(),

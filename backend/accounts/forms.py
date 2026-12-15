@@ -76,14 +76,17 @@ class RussianAuthenticationForm(AuthenticationForm):
 
 
 class RussianPasswordChangeForm(PasswordChangeForm):
-    old_password = forms.CharField(label="Текущий пароль", widget=forms.PasswordInput)
+    old_password = forms.CharField(
+        label="Текущий пароль", strip=False, widget=forms.PasswordInput
+    )
     new_password1 = forms.CharField(
         label="Новый пароль",
+        strip=False,
         widget=forms.PasswordInput,
         help_text="Не менее 8 символов; пароль не должен быть распространённым или состоять только из цифр.",
     )
     new_password2 = forms.CharField(
-        label="Повторите новый пароль", widget=forms.PasswordInput
+        label="Повторите новый пароль", strip=False, widget=forms.PasswordInput
     )
 
 

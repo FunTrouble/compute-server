@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 15.12.2026:** инфраструктура этапов 0–8 проверена в Ubuntu VM; этап 8 использует ту же схему без новых сервисов. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 15.12.2026:** автоматизированная часть этапа 9 проверена в Ubuntu VM; новых сервисов и изменений схемы нет. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
@@ -24,7 +24,7 @@ docker compose ps
 curl --fail http://127.0.0.1:8000/health/
 ```
 
-Не удалять `postgres_data`: volume сохраняет пользовательские Task, checkpoints, TaskFrame и queue history, но сам backup не заменяет.
+Не удалять `postgres_data`: volume сохраняет Task, checkpoints, TaskFrame и queue history пользователей приложения, но сам backup не заменяет.
 
 ## Worker, timeout и процессы
 
@@ -61,7 +61,7 @@ docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
 rm -rf "$backup_dir"
 ```
 
-До удаления временной базы нужно проверить пользователей, задачи и их статусы, `result`, `partial_result`, `checkpoint`, TaskFrame, сообщения и записи `procrastinate_jobs`. Команды не выполняются поверх рабочей `POSTGRES_DB`.
+До удаления временной базы нужно проверить учётные записи пользователей приложения, задачи и их статусы, `result`, `partial_result`, `checkpoint`, TaskFrame, сообщения и записи `procrastinate_jobs`. Команды не выполняются поверх рабочей `POSTGRES_DB`.
 
 ## Адресный recovery
 
@@ -84,12 +84,14 @@ docker compose run --rm web python backend/manage.py recover_stalled_tasks \
 
 ## Проверки
 
-- [x] Docker daemon доступен текущему пользователю без `sudo`: Engine 29.10.1, 2 CPU, около 4 ГБ RAM.
+- [x] Docker daemon доступен Насте без `sudo`: Engine 29.10.1, 2 CPU, около 4 ГБ RAM.
 - [x] Compose build, healthcheck, migrations, web и worker проходят.
 - [x] Два worker с `concurrency=1` выполняют задачи параллельно; reservation scheduler проверен на отдельных PostgreSQL-соединениях.
 - [x] Timeout останавливает child и освобождает worker; stale state сохраняется.
 - [x] Адресный recovery переводит только подтверждённую Task в `interrupted` без retry.
 - [x] Backup/restore PostgreSQL в отдельном окружении: dump восстановлен во временную БД, counts и checkpoint совпали.
 - [x] `manage.py check --deploy` и полный набор тестов выполнены. Deploy выдал четыре ожидаемых предупреждения для локального HTTP MVP: HSTS, SSL redirect, secure session cookie и secure CSRF cookie.
+- [x] После штатного `docker compose restart db web worker` `/health/` снова вернул `200 ok`, `db` стал healthy, два worker остались запущены; агрегаты данных до/после совпали: `users=9`, `tasks=29`, `messages=105`, `frames=0`, `queue_jobs=44`, активных задач `0`.
+- [x] Повторный fault-injection и backup/restore этапа 6 не выполнялись: соответствующие механизмы в этапе 9 не изменялись.
 
 **Связи:** [общая архитектура](../ARCHITECTURE.md) · [jobs](../backend/jobs/JOBS.md) · [computations](../backend/computations/COMPUTATIONS.md).

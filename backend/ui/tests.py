@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -82,6 +84,50 @@ class BrowserPagesTests(TestCase):
         self.assertContains(response, "Сохранять каждый N-й кадр")
         self.assertContains(response, "Выберите вычислительный модуль")
         self.assertContains(response, "Треугольник Серпинского")
+
+    def test_create_script_maps_prime_fields_to_prime_check(self):
+        script = Path(__file__).with_name("static").joinpath("ui", "task_create.js").read_text()
+        self.assertIn('prime: "prime_check"', script)
+        self.assertIn("function durationOrZero", script)
+
+    def test_create_page_defaults_empty_demonstration_delays_to_zero(self):
+        self.client.force_login(self.user)
+        cases = (
+            ("progress_test", {"steps": "2"}),
+            ("factorial", {"factorial_n": "3"}),
+            ("prime_check", {"prime_number": "13"}),
+            ("sierpinski", {"sierpinski_depth": "2"}),
+        )
+        for task_type, fields in cases:
+            with self.subTest(task_type=task_type):
+                response = self.client.post(
+                    reverse("task-create"),
+                    {"task_type": task_type, **fields},
+                )
+                self.assertEqual(response.status_code, 302)
+                task = Task.objects.get(id=response.url.rsplit("/", 2)[-2])
+                self.assertEqual(task.parameters["step_duration_ms"], 0)
+
+    def test_repeat_prefills_saved_parameters_and_options(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            name="Повторить простоту",
+            task_type="prime_check",
+            module_version="1.0",
+            parameters={"number": 97, "step_duration_ms": 125},
+            time_limit_seconds=9,
+            frame_interval=7,
+        )
+        response = self.client.get(reverse("task-create") + f"?repeat={task.id}")
+        self.assertEqual(response.status_code, 200)
+        initial = response.context["form"].initial
+        self.assertEqual(initial["name"], task.name)
+        self.assertEqual(initial["task_type"], task.task_type)
+        self.assertEqual(initial["prime_number"], 97)
+        self.assertEqual(initial["prime_step_duration_ms"], 125)
+        self.assertEqual(initial["time_limit_seconds"], 9)
+        self.assertEqual(initial["frame_interval"], 7)
 
     def test_sierpinski_create_page_keeps_visualization_hooks(self):
         self.client.force_login(self.user)

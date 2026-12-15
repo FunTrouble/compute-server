@@ -156,6 +156,25 @@ class AuthenticationTests(TestCase):
         self.assertRedirects(known, reverse("password-reset-done"))
         self.assertRedirects(unknown, reverse("password-reset-done"))
 
+    def test_password_change_preserves_leading_and_trailing_spaces(self):
+        user = User.objects.create_user(
+            username="spaced-password-user", password="safe-password-123"
+        )
+        self.client.force_login(user)
+        spaced_password = " new-safe-password-456 "
+        response = self.client.post(
+            reverse("password-change"),
+            {
+                "old_password": "safe-password-123",
+                "new_password1": spaced_password,
+                "new_password2": spaced_password,
+            },
+        )
+        self.assertRedirects(response, reverse("password-change-done"))
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(spaced_password))
+        self.assertFalse(user.check_password(spaced_password.strip()))
+
 
 class AccessControlTests(TestCase):
     def setUp(self):

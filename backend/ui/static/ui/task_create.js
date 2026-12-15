@@ -7,12 +7,13 @@
   const errorBox = document.getElementById("form-error");
   const submitButton = document.getElementById("submit-task");
   const titles = { square: "Квадрат числа", progress_test: "Тест с прогрессом", factorial: "Факториал", prime_check: "Проверка простоты", sierpinski: "Треугольник Серпинского" };
+  const fieldTypeByDomName = { square: "square", progress: "progress_test", factorial: "factorial", prime: "prime_check", sierpinski: "sierpinski" };
 
   function showFields() {
     const type = typeField.value;
     ["square", "progress", "factorial", "prime", "sierpinski"].forEach((name) => {
       const field = document.getElementById(`${name}-fields`);
-      if (field) field.hidden = !((name === "progress" ? "progress_test" : name) === type);
+      if (field) field.hidden = fieldTypeByDomName[name] !== type;
     });
     document.getElementById("frame-fields").hidden = type !== "sierpinski";
     document.getElementById("selected-module-title").textContent = `Параметры: ${titles[type] || type}`;
@@ -43,6 +44,7 @@
     const value = element ? element.value.trim() : "";
     return value === "" ? null : Number(value);
   }
+  function durationOrZero(id) { return numberOrNull(id) ?? 0; }
   function showError(message) { errorBox.textContent = message; errorBox.hidden = false; }
   function translateError(message, status, code) {
     if (code === "user_limit") return "Проявите немного терпения. Одновременно можно иметь не более пяти незавершённых задач. Дождитесь завершения одной из них или отмените задачу, ожидающую в очереди";
@@ -64,10 +66,10 @@
     setBusy(true);
     const type = typeField.value;
     const parameters = type === "square" ? { value: numberOrNull("id_square_value") } :
-      type === "progress_test" ? { steps: numberOrNull("id_steps"), step_duration_ms: numberOrNull("id_step_duration_ms"), fail_at: numberOrNull("id_fail_at") } :
-      type === "factorial" ? { n: numberOrNull("id_factorial_n"), step_duration_ms: numberOrNull("id_factorial_step_duration_ms") } :
-      type === "prime_check" ? { number: numberOrNull("id_prime_number"), step_duration_ms: numberOrNull("id_prime_step_duration_ms") } :
-      { depth: numberOrNull("id_sierpinski_depth"), step_duration_ms: numberOrNull("id_sierpinski_step_duration_ms") };
+      type === "progress_test" ? { steps: numberOrNull("id_steps"), step_duration_ms: durationOrZero("id_step_duration_ms"), fail_at: numberOrNull("id_fail_at") } :
+      type === "factorial" ? { n: numberOrNull("id_factorial_n"), step_duration_ms: durationOrZero("id_factorial_step_duration_ms") } :
+      type === "prime_check" ? { number: numberOrNull("id_prime_number"), step_duration_ms: durationOrZero("id_prime_step_duration_ms") } :
+      { depth: numberOrNull("id_sierpinski_depth"), step_duration_ms: durationOrZero("id_sierpinski_step_duration_ms") };
     const payload = { name: document.getElementById("id_name").value.trim(), task_type: type, parameters, time_limit_seconds: numberOrNull("id_time_limit_seconds"), frame_interval: type === "sierpinski" ? numberOrNull("id_frame_interval") : null };
     const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;
     try {
