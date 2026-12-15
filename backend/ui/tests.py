@@ -73,6 +73,27 @@ class BrowserPagesTests(TestCase):
         self.assertEqual(task.parameters, {"value": 11})
         self.assertEqual(task.time_limit_seconds, 4)
 
+    def test_create_page_exposes_demonstration_computations_and_frame_interval(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("task-create"))
+        self.assertContains(response, "factorial")
+        self.assertContains(response, "prime_check")
+        self.assertContains(response, "sierpinski")
+        self.assertContains(response, "Сохранять каждый N-й кадр")
+
+    def test_sierpinski_create_page_keeps_visualization_hooks(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            task_type="sierpinski",
+            module_version="1.0",
+            parameters={"depth": 2, "step_duration_ms": 0},
+        )
+        response = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
+        self.assertContains(response, "sierpinski-canvas")
+        self.assertContains(response, "frame-slider")
+        self.assertContains(response, 'data-frames-url="')
+
     def test_detail_and_api_expose_server_confirmed_resume_capability(self):
         self.client.force_login(self.user)
         task = Task.objects.create(

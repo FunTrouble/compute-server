@@ -37,6 +37,8 @@ class _ProcessReporter:
         message: str | None = None,
         partial_result: Any = None,
         checkpoint: Any = None,
+        frame: Any = None,
+        frame_step: int | None = None,
     ) -> bool:
         try:
             json.dumps(
@@ -45,6 +47,8 @@ class _ProcessReporter:
                     "message": message,
                     "partial_result": partial_result,
                     "checkpoint": checkpoint,
+                    "frame": frame,
+                    "frame_step": frame_step,
                 },
                 allow_nan=False,
             )
@@ -58,6 +62,10 @@ class _ProcessReporter:
                 event["partial_result"] = partial_result
             if checkpoint is not None:
                 event["checkpoint"] = checkpoint
+            if frame is not None:
+                event["frame"] = frame
+            if frame_step is not None:
+                event["frame_step"] = frame_step
             self.sender.send(event)
             return True
         except (BrokenPipeError, EOFError, OSError, TypeError, ValueError):
@@ -162,6 +170,10 @@ def _run_with_time_limit(task, reporter, start_monotonic: float):
                     report_kwargs["partial_result"] = message["partial_result"]
                 if "checkpoint" in message:
                     report_kwargs["checkpoint"] = message["checkpoint"]
+                if "frame" in message:
+                    report_kwargs["frame"] = message["frame"]
+                if "frame_step" in message:
+                    report_kwargs["frame_step"] = message["frame_step"]
                 if not reporter.report(**report_kwargs):
                     stopped_by_late_update = True
                     return False
@@ -305,6 +317,8 @@ class DatabaseComputationReporter:
         message: str | None = None,
         partial_result: Any = None,
         checkpoint: Any = None,
+        frame: Any = None,
+        frame_step: int | None = None,
     ) -> bool:
         from jobs.services import UNSET, report_task_event
 
@@ -319,4 +333,6 @@ class DatabaseComputationReporter:
             message=message,
             partial_result=partial,
             checkpoint=saved_checkpoint,
+            frame=frame if frame is not None else UNSET,
+            frame_step=frame_step,
         )

@@ -15,7 +15,7 @@ from django.urls import reverse
 
 from computations.dispatcher import dispatch_task
 
-from .models import InvalidTaskTransition, Task, TaskMessage
+from .models import InvalidTaskTransition, Task, TaskFrame, TaskMessage
 from .services import (
     TaskCancellationError,
     TaskCreationError,
@@ -29,6 +29,192 @@ from .services import (
 
 
 User = get_user_model()
+
+
+class _CaptureReporter:
+    def __init__(self):
+        self.events = []
+
+    def report(self, **kwargs):
+        self.events.append(kwargs)
+        return True
+
+
+class DemonstrationComputationTests(TestCase):
+    def test_factorial_preserves_exact_large_integer_and_supports_resume(self):
+        from computations.registry import get_computation
+
+        computation = get_computation("factorial")
+        reporter = _CaptureReporter()
+        result = computation.run(
+            {"n": 25, "step_duration_ms": 0}, reporter, None
+        )
+        self.assertEqual(result["factorial"], "15511210043330985984000000")
+        self.assertIsInstance(result["factorial"], str)
+        checkpoint = reporter.events[9]["checkpoint"]
+        resumed = computation.run(
+            {"n": 25, "step_duration_ms": 0}, _CaptureReporter(), checkpoint
+        )
+        self.assertEqual(resumed, result)
+        self.assertEqual(reporter.events[-1]["frame"]["value"], result["factorial"])
+
+    def test_prime_checker_handles_boundaries_and_early_divisor(self):
+        from computations.registry import get_computation
+
+        computation = get_computation("prime_check")
+        for number, expected, divisor in (
+            (0, False, None),
+            (1, False, None),
+            (2, True, None),
+            (3, True, None),
+            (9, False, 3),
+            (13, True, None),
+        ):
+            result = computation.run(
+                {"number": number, "step_duration_ms": 0}, _CaptureReporter(), None
+            )
+            self.assertEqual(result, {"number": number, "is_prime": expected, "divisor": divisor})
+
+    def test_sierpinski_checkpoint_is_compact_and_resumable(self):
+        from computations.registry import get_computation
+
+        computation = get_computation("sierpinski")
+        reporter = _CaptureReporter()
+        result = computation.run({"depth": 4, "step_duration_ms": 0}, reporter, None)
+        self.assertEqual(result, {"depth": 4, "levels": 5, "triangle_count": 81})
+        self.assertEqual(reporter.events[-1]["frame"], {"version": "sierpinski-v1", "depth": 4, "level": 4})
+        self.assertLess(len(json.dumps(reporter.events[-1]["frame"])), 100)
+        self.assertEqual(
+            computation.run(
+                {"depth": 4, "step_duration_ms": 0},
+                _CaptureReporter(),
+                reporter.events[1]["checkpoint"],
+            ),
+            result,
+        )
+
+    def test_new_computations_reject_invalid_parameters(self):
+        from computations.registry import get_computation
+
+        invalid = {
+            "factorial": {"n": -1, "step_duration_ms": 0},
+            "prime_check": {"number": -1, "step_duration_ms": 0},
+            "sierpinski": {"depth": 11, "step_duration_ms": 0},
+        }
+        for task_type, parameters in invalid.items():
+            with self.subTest(task_type=task_type):
+                with self.assertRaises(ValueError):
+                    get_computation(task_type).validate(parameters)
+
+
+class TaskFrameTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="frame-owner", password="password-123")
+
+    def test_frames_are_kept_after_completion_and_interval_is_applied(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="factorial",
+            parameters={"n": 5, "step_duration_ms": 0},
+            frame_interval=2,
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.COMPLETED)
+        self.assertEqual(list(task.frames.values_list("step", flat=True)), [2, 4])
+        self.assertEqual(task.partial_result["current"], "120")
+        self.assertEqual(task.checkpoint["step"], 5)
+
+    def test_timeout_keeps_child_frame_and_resume_completes_factorial(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="factorial",
+            parameters={"n": 10, "step_duration_ms": 300},
+            time_limit_seconds=2,
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.TIMED_OUT)
+        self.assertIsNotNone(task.checkpoint)
+        self.assertGreater(task.frames.count(), 0)
+        resumed = resume_task(parent=task, owner=self.owner, time_limit_seconds=None)
+        dispatch_task(str(resumed.id))
+        resumed.refresh_from_db()
+        self.assertEqual(resumed.status, Task.Status.COMPLETED)
+        self.assertEqual(resumed.result["factorial"], str(_factorial_for_test(10)))
+
+    @override_settings(MAX_TASK_FRAMES=1)
+    def test_frame_count_limit_is_enforced(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="factorial",
+            parameters={"n": 2, "step_duration_ms": 0},
+        )
+        from jobs.services import claim_task_for_execution
+
+        claim_task_for_execution(str(task.id))
+        self.assertTrue(report_task_event(task_id=str(task.id), frame={"step": 0}, frame_step=0))
+        with self.assertRaises(ValueError):
+            report_task_event(task_id=str(task.id), frame={"step": 1}, frame_step=1)
+
+    @override_settings(MAX_TASK_FRAME_BYTES=20)
+    def test_frame_size_limit_is_enforced(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="square",
+            parameters={"value": 2},
+        )
+        from jobs.services import claim_task_for_execution
+
+        claim_task_for_execution(str(task.id))
+        with self.assertRaises(ValueError):
+            report_task_event(
+                task_id=str(task.id), frame={"step": 1, "text": "too large"}, frame_step=1
+            )
+
+
+def _factorial_for_test(value):
+    result = 1
+    for current in range(2, value + 1):
+        result *= current
+    return result
+
+
+class TaskFrameApiTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(username="frame-api-owner", password="password-123")
+        self.other = User.objects.create_user(username="frame-api-other", password="password-123")
+
+    def test_frame_list_and_detail_are_owner_protected(self):
+        task = Task.objects.create(
+            owner=self.owner,
+            task_type="sierpinski",
+            module_version="1.0",
+            parameters={"depth": 2, "step_duration_ms": 0},
+            status=Task.Status.COMPLETED,
+        )
+        frame = TaskFrame.objects.create(task=task, step=1, data={"level": 1})
+        self.client.force_login(self.owner)
+        response = self.client.get(reverse("task-frames", kwargs={"task_id": task.id}))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["frames"][0]["data"], {"level": 1})
+        detail = self.client.get(
+            reverse("task-frame-detail", kwargs={"task_id": task.id, "frame_id": frame.id})
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.client.force_login(self.other)
+        self.assertEqual(
+            self.client.get(reverse("task-frames", kwargs={"task_id": task.id})).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                reverse("task-frame-detail", kwargs={"task_id": task.id, "frame_id": frame.id})
+            ).status_code,
+            404,
+        )
 
 
 class TaskApiTests(TestCase):

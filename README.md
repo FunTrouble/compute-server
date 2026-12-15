@@ -1,6 +1,6 @@
 # Многопользовательское вычислительное веб-приложение
 
-**Состояние на 13.12.2026:** этап 6 завершён с ограничением: интегрированный GUI-инструмент недоступен, поэтому расширенный сценарий подтверждён живыми HTTP-проверками; базовые регистрация, вход и `square` ранее подтверждены пользователем в реальном браузере Windows через SSH-туннель. Исправлена регрессия динамического resume-блока UI; полный контейнерный набор — 58 тестов, `OK`. Исторический первый коммит этапа 0 — `54c75ae37e5abb6f72dfe71d64099ba50e42cb39`.
+**Состояние на 15.12.2026:** этап 7 реализуется поверх проверенного этапа 6. Добавлены демонстрационные вычислители, история TaskFrame и Canvas-визуализация; этап 8 (редизайн) и этап 9 (финальная демонстрационная приёмка) не начаты.
 
 ## Назначение
 
@@ -26,7 +26,7 @@
 - Согласованные зависимости из [`requirements.in`](requirements.in) установлены в чистом контейнере; [`requirements.txt`](requirements.txt) воспроизводимо устанавливается, `pip check` и импорты Django, Procrastinate и psycopg успешны.
 - Созданы минимальный проект `backend/config`, приложение `backend/accounts`, модель `accounts.User` и первая миграция; контейнерные проверки Django завершились без замечаний.
 
-Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются. Реализованы тестовые вычислители `square` и `progress_test`; полный интерфейс управления вычислениями относится к этапу 5, настоящие вычислительные модули не входят в MVP.
+Известные ограничения среды: VM также используется для университетского курса, поэтому её ресурсы пока не увеличиваются. `square` и `progress_test` сохранены; дополнительно доступны `factorial`, `prime_check` и `sierpinski` с progress/checkpoint/resume и задержкой шагов.
 
 ## Запуск локальной инфраструктуры этапа 1
 
@@ -75,7 +75,7 @@ docker compose exec db psql -U compute_server -d compute_server \
 
 API использует стандартную Django-сессию и требует активную учётную запись; CSRF для POST остаётся включённым. Маршруты регистрации и auth: `/accounts/register/`, `/accounts/login/`, POST-only `/accounts/logout/`. Минимальные auth-шаблоны готовы, полный интерфейс задач остаётся этапом 5.
 
-Поддержанные типы вычислений — `square`, параметры `{"value": <integer>}`, и `progress_test`, параметры `{"steps": <1..100>, "step_duration_ms": <0..10000>, "fail_at": <integer|null>}`. В POST можно добавить `"time_limit_seconds": <positive integer|null>`; отсутствие поля сохраняет неограниченное выполнение:
+Поддержанные типы вычислений — `square`, `progress_test`, `factorial` (`n=0..1000`), `prime_check` (`number=0..10^12`) и `sierpinski` (`depth=0..10`). Для каждого демонстрационного типа есть `step_duration_ms=0..10000`. В POST можно добавить `"time_limit_seconds": <positive integer|null>` и `"frame_interval": <positive integer>`; отсутствие полей сохраняет старую семантику:
 
 ```json
 POST /api/tasks/
@@ -84,7 +84,7 @@ POST /api/tasks/
 
 Успешный ответ — `201` и `{"id":"<uuid>","status":"queued"}`. Worker получает только UUID, сохраняет `{"value":11,"square":121}`, после чего GET возвращает полную пользовательскую запись. Доступны `GET /api/tasks/` и `GET /api/tasks/<uuid>/`; поле `can_resume` вычисляется сервером по совместимости checkpoint.
 
-Список содержит только задачи текущего пользователя. Чужая или неизвестная UUID возвращает `404`, анонимный запрос — `401`. Некорректный JSON, неизвестный `task_type`, неправильные параметры и budget возвращают `400`. GET задачи содержит `progress`, `partial_result`, `checkpoint`, `checkpoint_updated_at`, `time_limit_seconds`, `overtake_count` и `parent_task`; история доступна через `GET /api/tasks/<uuid>/messages/`. Ожидающую задачу можно отменить через `POST /api/tasks/<uuid>/cancel/`; гонка с worker возвращает `409`. Resume выполняется через `POST /api/tasks/<uuid>/resume/` с необязательным новым budget, без передачи checkpoint пользователем. При лимите API возвращает `429`.
+Список содержит только задачи текущего пользователя. Чужая или неизвестная UUID возвращает `404`, анонимный запрос — `401`. Некорректный JSON, неизвестный `task_type`, неправильные параметры и budget/frame interval возвращают `400`. GET задачи содержит `progress`, `partial_result`, `checkpoint`, `checkpoint_updated_at`, `frame_interval`, `frame_count`, `time_limit_seconds`, `overtake_count` и `parent_task`; история сообщений доступна через `GET /api/tasks/<uuid>/messages/`, история кадров — через `GET /api/tasks/<uuid>/frames/` и отдельный `GET /api/tasks/<uuid>/frames/<id>/`. Кадры ограничены `MAX_TASK_FRAMES` и `MAX_TASK_FRAME_BYTES`. Ожидающую задачу можно отменить через `POST /api/tasks/<uuid>/cancel/`; гонка с worker возвращает `409`. Resume выполняется через `POST /api/tasks/<uuid>/resume/` с необязательным новым budget, без передачи checkpoint пользователем. При лимите API возвращает `429`.
 
 Лимиты задаются в `.env`: `MAX_UNFINISHED_TASKS=20`, `MAX_UNFINISHED_TASKS_PER_USER=5`, `MAX_OVERTAKES=5`. Учитываются только `queued` и `running`; проверка, создание Task и постановка Procrastinate job сериализуются singleton-lock PostgreSQL в одной транзакции. При выборе worker сначала отдельной командой получает scheduler-lock, затем на том же соединении атомарно выбирает Task, меняет счётчики и резервирует queue job; штатный fallback не может обойти этот scheduler для `process_task`.
 
@@ -177,7 +177,15 @@ docker compose run --rm web python backend/manage.py createsuperuser
 
 Результаты проверок RBAC и ограничения описаны в [`backend/accounts/ACCOUNTS.md`](backend/accounts/ACCOUNTS.md).
 
-## Браузерный интерфейс (этап 5)
+## Как подключить новый вычислительный модуль
+
+1. Добавьте в `backend/computations/registry.py` функции `validate`, `run` и, если нужен resume, `validate_checkpoint`; зарегистрируйте их в `REGISTRY` с новой версией.
+2. При каждом шаге вызывайте `reporter.report()` с progress/message, `partial_result`, module-owned `checkpoint` и, для истории, компактным `frame` и `frame_step`. Не смешивайте checkpoint (resume), partial result (последний оперативный результат) и TaskFrame (история визуализации).
+3. Проверьте JSON-совместимость, границы параметров, размер кадра и поведение в обычном и bounded-child выполнении. Для Canvas храните минимальное детерминированное состояние и восстанавливайте геометрию в JavaScript.
+4. Добавьте поля в `TaskCreateForm`, JSON-сборку `task_create.js`, отображение страницы и тесты API/прав/границ; при изменении модели создайте Django migration.
+5. Обновите [`backend/computations/COMPUTATIONS.md`](backend/computations/COMPUTATIONS.md), [`backend/jobs/JOBS.md`](backend/jobs/JOBS.md), [`backend/ui/UI.md`](backend/ui/UI.md), [`ARCHITECTURE.md`](ARCHITECTURE.md) и [`PLAN.md`](PLAN.md). Очередь, dispatcher и owner-checks менять не требуется.
+
+## Браузерный интерфейс (этапы 5 и 7)
 
 Маршруты интерфейса: `/accounts/register/`, `/accounts/login/`, `/tasks/`, `/tasks/new/` и `/tasks/<uuid>/`. Страница задачи обновляет detail и историю сообщений примерно каждые 2 секунды, показывает отдельно progress алгоритма и расход временного бюджета, поддерживает отмену queued-задачи и resume только при серверном `can_resume`. Polling прекращается для всех terminal statuses, включая `timed_out`.
 
@@ -191,13 +199,13 @@ ssh -N -L 8000:127.0.0.1:8000 -p 2222 nastya@127.0.0.1
 
 ## Границы MVP
 
-**В MVP (этапы 0–6):** регистрация по логину/паролю, User/Admin, Django Admin, создание приватных задач через JSON API и браузер, очередь, 2 workers, лимиты 20 глобально/5 на пользователя, строгий budget scheduler с защитой от голодания, progress/сообщения, partial result/checkpoint/resume, timeout, JSON/простая таблица, отмена *ожидающей* задачи, адресное recovery без автоматического перезапуска, тесты.
+**В MVP (этапы 0–7):** регистрация по логину/паролю, User/Admin, Django Admin, создание приватных задач через JSON API и браузер, очередь, 2 workers, лимиты 20 глобально/5 на пользователя, строгий budget scheduler с защитой от голодания, progress/сообщения, partial result/checkpoint/resume, timeout, TaskFrame API, три демонстрационных вычислителя, Canvas-просмотр истории, JSON/простая таблица, отмена *ожидающей* задачи, адресное recovery без автоматического перезапуска, тесты.
 
 **После MVP:** публичные готовые результаты и доступ Guest по секретному коду, публикация в интернете и HTTPS, принудительная отмена выполняющегося вычисления, реальные модули МКЭ, графики/видео/большие файлы, специализация работников и распределение по разным хостам.
 
 Этап 3.1 является частью согласованного MVP. За его пределами остаются публичные production-функции, реальные МКЭ-вычислители, большие файлы/графики и расширенная политика CPU/RAM.
 
-Этап 6.1 — следующий согласованный этап и пока не реализуется; его содержание зафиксировано в [`PLAN.md`](PLAN.md).
+Этап 7 реализует демонстрационные вычислители и историю кадров; полный редизайн интерфейса относится к этапу 8, финальная подготовка демонстрации — к этапу 9.
 
 ## Как передавать контекст в новый чат
 

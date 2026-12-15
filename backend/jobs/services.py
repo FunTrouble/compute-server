@@ -8,7 +8,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from computations.registry import get_computation
-from .models import Task, TaskAdmissionLock, TaskMessage
+from .models import Task, TaskAdmissionLock, TaskFrame, TaskMessage
 from .queue import cancel_process_task, defer_process_task, finish_process_task
 
 
@@ -42,6 +42,19 @@ def validate_time_limit(value: Any) -> int | None:
     return value
 
 
+def validate_frame_interval(value: Any) -> int:
+    if value is None:
+        return settings.DEFAULT_TASK_FRAME_INTERVAL
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("frame_interval must be a positive integer.")
+    if value > settings.MAX_TASK_FRAME_INTERVAL:
+        raise ValueError(
+            "frame_interval must not exceed "
+            f"{settings.MAX_TASK_FRAME_INTERVAL}."
+        )
+    return value
+
+
 def _validate_json_value(value: Any, field_name: str) -> None:
     try:
         json.dumps(value, allow_nan=False)
@@ -59,6 +72,7 @@ def create_task(
     checkpoint: Any = None,
     partial_result: Any = None,
     checkpoint_updated_at=None,
+    frame_interval: int | None = None,
 ) -> Task:
     """Create a Task and its Procrastinate job in one PostgreSQL transaction.
 
@@ -75,6 +89,7 @@ def create_task(
         _validate_json_value(parameters, "parameters")
         _validate_json_value(checkpoint, "checkpoint")
         _validate_json_value(partial_result, "partial_result")
+        frame_interval = validate_frame_interval(frame_interval)
     except ValueError as exc:
         raise TaskCreationError(str(exc)) from exc
 
@@ -108,6 +123,7 @@ def create_task(
             checkpoint=checkpoint,
             partial_result=partial_result,
             checkpoint_updated_at=checkpoint_updated_at,
+            frame_interval=frame_interval,
         )
 
         connection.ensure_connection()
@@ -188,6 +204,8 @@ def report_task_event(
     message: str | None = None,
     partial_result: Any = UNSET,
     checkpoint: Any = UNSET,
+    frame: Any = UNSET,
+    frame_step: int | None = None,
 ) -> bool:
     """Atomically persist the newest computation event while task is running."""
 
@@ -195,12 +213,33 @@ def report_task_event(
         raise ValueError("progress must be between 0 and 100")
     if message is not None and not message:
         raise ValueError("message must not be empty")
-    if progress is None and message is None and partial_result is UNSET and checkpoint is UNSET:
+    if (
+        progress is None
+        and message is None
+        and partial_result is UNSET
+        and checkpoint is UNSET
+        and frame is UNSET
+    ):
         raise ValueError("progress, message, partial_result or checkpoint is required")
     if partial_result is not UNSET:
         _validate_json_value(partial_result, "partial_result")
     if checkpoint is not UNSET:
         _validate_json_value(checkpoint, "checkpoint")
+    if frame is not UNSET:
+        _validate_json_value(frame, "frame")
+        if frame_step is None and isinstance(frame, dict):
+            candidate = frame.get("step")
+            if isinstance(candidate, int) and not isinstance(candidate, bool):
+                frame_step = candidate
+        if frame_step is None:
+            raise ValueError("frame_step is required for a frame.")
+        if isinstance(frame_step, bool) or not isinstance(frame_step, int) or frame_step < 0:
+            raise ValueError("frame_step must be a non-negative integer.")
+        frame_size = len(json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if frame_size > settings.MAX_TASK_FRAME_BYTES:
+            raise ValueError(
+                f"frame exceeds the {settings.MAX_TASK_FRAME_BYTES}-byte limit."
+            )
 
     with transaction.atomic():
         task = Task.objects.select_for_update().filter(id=task_id).first()
@@ -225,6 +264,17 @@ def report_task_event(
                 task=task,
                 text=message,
                 progress=progress,
+            )
+        if frame is not UNSET and frame_step % task.frame_interval == 0:
+            frame_query = TaskFrame.objects.filter(task=task, step=frame_step)
+            if not frame_query.exists() and task.frames.count() >= settings.MAX_TASK_FRAMES:
+                raise ValueError(
+                    f"task frame limit of {settings.MAX_TASK_FRAMES} has been reached."
+                )
+            frame_query.update_or_create(
+                defaults={"data": frame},
+                task=task,
+                step=frame_step,
             )
     return True
 
@@ -423,4 +473,5 @@ def resume_task(*, parent: Task, owner: Any, time_limit_seconds: int | None) -> 
         checkpoint=parent.checkpoint,
         partial_result=parent.partial_result,
         checkpoint_updated_at=parent.checkpoint_updated_at or timezone.now(),
+        frame_interval=parent.frame_interval,
     )

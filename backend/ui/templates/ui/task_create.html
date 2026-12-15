@@ -19,6 +19,24 @@
       <div class="field">{{ form.step_duration_ms.label_tag }}{{ form.step_duration_ms }}{{ form.step_duration_ms.errors }}</div>
       <div class="field">{{ form.fail_at.label_tag }}{{ form.fail_at }}<small>{{ form.fail_at.help_text }}</small>{{ form.fail_at.errors }}</div>
     </div>
+    <div id="factorial-fields" class="parameter-group" hidden>
+      <h2>Параметры factorial</h2>
+      <div class="field">{{ form.factorial_n.label_tag }}{{ form.factorial_n }}{{ form.factorial_n.errors }}</div>
+      <div class="field">{{ form.factorial_step_duration_ms.label_tag }}{{ form.factorial_step_duration_ms }}{{ form.factorial_step_duration_ms.errors }}</div>
+    </div>
+    <div id="prime-fields" class="parameter-group" hidden>
+      <h2>Параметры prime_check</h2>
+      <div class="field">{{ form.prime_number.label_tag }}{{ form.prime_number }}{{ form.prime_number.errors }}</div>
+      <div class="field">{{ form.prime_step_duration_ms.label_tag }}{{ form.prime_step_duration_ms }}{{ form.prime_step_duration_ms.errors }}</div>
+    </div>
+    <div id="sierpinski-fields" class="parameter-group" hidden>
+      <h2>Параметры sierpinski</h2>
+      <div class="field">{{ form.sierpinski_depth.label_tag }}{{ form.sierpinski_depth }}{{ form.sierpinski_depth.errors }}</div>
+      <div class="field">{{ form.sierpinski_step_duration_ms.label_tag }}{{ form.sierpinski_step_duration_ms }}{{ form.sierpinski_step_duration_ms.errors }}</div>
+    </div>
+    <div class="field">
+      {{ form.frame_interval.label_tag }}{{ form.frame_interval }}<small>{{ form.frame_interval.help_text }}</small>{{ form.frame_interval.errors }}
+    </div>
     <div class="field">
       {{ form.time_limit_seconds.label_tag }}{{ form.time_limit_seconds }}<small>{{ form.time_limit_seconds.help_text }}</small>{{ form.time_limit_seconds.errors }}
     </div>

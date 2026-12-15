@@ -5,6 +5,9 @@
   const terminalStatuses = new Set(page.dataset.terminalStatuses.split(","));
   let polling = true;
   let timer = null;
+  let frames = [];
+  let selectedFrameIndex = -1;
+  let manualFrameSelection = false;
 
   const statusLabels = {
     queued: "В очереди", running: "Выполняется", completed: "Завершена", failed: "Ошибка",
@@ -79,6 +82,70 @@
     container.innerHTML = items.map((message) => `<article class="message"><div>${escapeHtml(message.text)}</div><div class="message-meta">${dateText(message.created_at)}${message.progress === null ? "" : ` · ${message.progress}%`}</div></article>`).join("");
   }
 
+  function drawSierpinski(frame) {
+    const canvas = document.getElementById("sierpinski-canvas");
+    if (!canvas || !frame || !frame.data) return;
+    const context = canvas.getContext("2d");
+    const level = Number(frame.data.level || 0);
+    const size = 2 ** level;
+    const padding = 22;
+    const triangleHeight = Math.sqrt(3) / 2;
+    const scale = Math.min((canvas.width - padding * 2) / size, (canvas.height - padding * 2) / (size * triangleHeight));
+    const side = size * scale;
+    const height = side * triangleHeight;
+    const originX = (canvas.width - side) / 2;
+    const originY = (canvas.height - height) / 2;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#2457a6";
+    function triangle(x, y, currentSide, remaining) {
+      if (remaining === 0) {
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(x + currentSide, y);
+        context.lineTo(x + currentSide / 2, y + currentSide * triangleHeight);
+        context.closePath();
+        context.fill();
+        return;
+      }
+      const half = currentSide / 2;
+      triangle(x, y, half, remaining - 1);
+      triangle(x + half, y, half, remaining - 1);
+      triangle(x + half / 2, y + half * triangleHeight, half, remaining - 1);
+    }
+    triangle(originX, originY, side, level);
+  }
+
+  function renderSelectedFrame(index) {
+    if (!frames.length) {
+      selectedFrameIndex = -1;
+      setText("frame-status", "Сохранённых кадров пока нет.");
+      setText("frame-selection", "Кадр не выбран.");
+      return;
+    }
+    selectedFrameIndex = Math.max(0, Math.min(index, frames.length - 1));
+    const frame = frames[selectedFrameIndex];
+    const slider = document.getElementById("frame-slider");
+    if (slider) { slider.max = String(frames.length - 1); slider.value = String(selectedFrameIndex); }
+    drawSierpinski(frame);
+    setText("frame-status", `Сохранено кадров: ${frames.length}.`);
+    setText("frame-selection", `Шаг ${frame.step} · ${dateText(frame.saved_at)}${manualFrameSelection ? " · ручной просмотр" : " · последнее состояние"}`);
+  }
+
+  async function refreshFrames() {
+    if (!page.dataset.framesUrl) return;
+    try {
+      const response = await fetch(page.dataset.framesUrl, { credentials: "same-origin" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Не удалось получить историю кадров.");
+      frames = data.frames || [];
+      if (!frames.length) { renderSelectedFrame(-1); return; }
+      if (!manualFrameSelection || selectedFrameIndex < 0) renderSelectedFrame(frames.length - 1);
+      else renderSelectedFrame(Math.min(selectedFrameIndex, frames.length - 1));
+    } catch (error) {
+      setText("frame-status", `Ошибка истории кадров: ${error.message}`);
+    }
+  }
+
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, (character) => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;"}[character]));
   }
@@ -94,6 +161,7 @@
       if (!messagesResponse.ok) throw new Error(messages.error || "Не удалось получить историю сообщений.");
       updateTask(task);
       renderMessages(messages.messages || []);
+      await refreshFrames();
     } catch (error) {
       document.getElementById("polling-note").textContent = `Ошибка обновления: ${error.message}`;
     }
@@ -132,7 +200,24 @@
     const value = input.value.trim();
     postAction(page.dataset.resumeUrl, { time_limit_seconds: value === "" ? null : Number(value) }, (data) => { window.location.href = `/tasks/${data.id}/`; });
   });
+  document.getElementById("frame-slider")?.addEventListener("input", (event) => {
+    manualFrameSelection = true;
+    renderSelectedFrame(Number(event.target.value));
+  });
+  document.getElementById("previous-frame")?.addEventListener("click", () => {
+    manualFrameSelection = true;
+    renderSelectedFrame(selectedFrameIndex - 1);
+  });
+  document.getElementById("next-frame")?.addEventListener("click", () => {
+    manualFrameSelection = true;
+    renderSelectedFrame(selectedFrameIndex + 1);
+  });
+  document.getElementById("latest-frame")?.addEventListener("click", () => {
+    manualFrameSelection = false;
+    renderSelectedFrame(frames.length - 1);
+  });
   updateTask(initial);
   renderMessages([]);
+  refreshFrames();
   refresh(true);
 })();

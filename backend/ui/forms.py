@@ -7,6 +7,9 @@ class TaskCreateForm(forms.Form):
         choices=(
             ("square", "Квадрат числа"),
             ("progress_test", "Тест с прогрессом"),
+            ("factorial", "Факториал"),
+            ("prime_check", "Проверка простоты"),
+            ("sierpinski", "Треугольник Серпинского"),
         ),
     )
     square_value = forms.IntegerField(
@@ -34,6 +37,56 @@ class TaskCreateForm(forms.Form):
         min_value=1,
         widget=forms.NumberInput(attrs={"data-field": "progress_test"}),
         help_text="Оставьте пустым для успешного завершения.",
+    )
+    factorial_n = forms.IntegerField(
+        label="n",
+        required=False,
+        min_value=0,
+        max_value=1000,
+        widget=forms.NumberInput(attrs={"data-field": "factorial"}),
+    )
+    factorial_step_duration_ms = forms.IntegerField(
+        label="Пауза шага, мс",
+        required=False,
+        min_value=0,
+        max_value=10000,
+        widget=forms.NumberInput(attrs={"data-field": "factorial"}),
+    )
+    prime_number = forms.IntegerField(
+        label="Проверяемое число",
+        required=False,
+        min_value=0,
+        max_value=10**12,
+        widget=forms.NumberInput(attrs={"data-field": "prime_check"}),
+    )
+    prime_step_duration_ms = forms.IntegerField(
+        label="Пауза шага, мс",
+        required=False,
+        min_value=0,
+        max_value=10000,
+        widget=forms.NumberInput(attrs={"data-field": "prime_check"}),
+    )
+    sierpinski_depth = forms.IntegerField(
+        label="Глубина",
+        required=False,
+        min_value=0,
+        max_value=10,
+        widget=forms.NumberInput(attrs={"data-field": "sierpinski"}),
+    )
+    sierpinski_step_duration_ms = forms.IntegerField(
+        label="Пауза уровня, мс",
+        required=False,
+        min_value=0,
+        max_value=10000,
+        widget=forms.NumberInput(attrs={"data-field": "sierpinski"}),
+    )
+    frame_interval = forms.IntegerField(
+        label="Сохранять каждый N-й кадр",
+        required=False,
+        min_value=1,
+        max_value=1000,
+        initial=1,
+        help_text="Кадры сохраняются в истории независимо от partial_result и checkpoint.",
     )
     time_limit_seconds = forms.IntegerField(
         label="Временной бюджет, секунд",

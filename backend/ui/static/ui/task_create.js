@@ -4,12 +4,18 @@
   const typeField = document.getElementById("id_task_type");
   const squareFields = document.getElementById("square-fields");
   const progressFields = document.getElementById("progress-fields");
+  const factorialFields = document.getElementById("factorial-fields");
+  const primeFields = document.getElementById("prime-fields");
+  const sierpinskiFields = document.getElementById("sierpinski-fields");
   const errorBox = document.getElementById("form-error");
 
   function showFields() {
-    const progress = typeField.value === "progress_test";
-    squareFields.hidden = progress;
-    progressFields.hidden = !progress;
+    const type = typeField.value;
+    squareFields.hidden = type !== "square";
+    progressFields.hidden = type !== "progress_test";
+    factorialFields.hidden = type !== "factorial";
+    primeFields.hidden = type !== "prime_check";
+    sierpinskiFields.hidden = type !== "sierpinski";
   }
 
   function numberOrNull(id) {
@@ -27,13 +33,19 @@
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
     errorBox.hidden = true;
-    const progress = typeField.value === "progress_test";
+    const type = typeField.value;
+    const progress = type === "progress_test";
+    let parameters;
+    if (type === "square") parameters = { value: numberOrNull("id_square_value") };
+    if (progress) parameters = { steps: numberOrNull("id_steps"), step_duration_ms: numberOrNull("id_step_duration_ms"), fail_at: numberOrNull("id_fail_at") };
+    if (type === "factorial") parameters = { n: numberOrNull("id_factorial_n"), step_duration_ms: numberOrNull("id_factorial_step_duration_ms") };
+    if (type === "prime_check") parameters = { number: numberOrNull("id_prime_number"), step_duration_ms: numberOrNull("id_prime_step_duration_ms") };
+    if (type === "sierpinski") parameters = { depth: numberOrNull("id_sierpinski_depth"), step_duration_ms: numberOrNull("id_sierpinski_step_duration_ms") };
     const payload = {
-      task_type: typeField.value,
-      parameters: progress
-        ? { steps: numberOrNull("id_steps"), step_duration_ms: numberOrNull("id_step_duration_ms"), fail_at: numberOrNull("id_fail_at") }
-        : { value: numberOrNull("id_square_value") },
+      task_type: type,
+      parameters,
       time_limit_seconds: numberOrNull("id_time_limit_seconds"),
+      frame_interval: numberOrNull("id_frame_interval"),
     };
     if (progress && payload.parameters.fail_at === null) payload.parameters.fail_at = null;
     const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;

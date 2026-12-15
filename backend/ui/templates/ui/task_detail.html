@@ -7,7 +7,7 @@
   <div><p class="eyebrow">Задача</p><h1><code>{{ task.id }}</code></h1></div>
   <a href="{% url 'task-list' %}">← К списку задач</a>
 </div>
-<div id="task-page" data-task-id="{{ task.id }}" data-detail-url="{% url 'task-detail' task_id=task.id %}" data-messages-url="{% url 'task-messages' task_id=task.id %}" data-cancel-url="{% url 'task-cancel' task_id=task.id %}" data-resume-url="{% url 'task-resume' task_id=task.id %}" data-terminal-statuses="completed,failed,cancelled,interrupted,timed_out">
+<div id="task-page" data-task-id="{{ task.id }}" data-detail-url="{% url 'task-detail' task_id=task.id %}" data-messages-url="{% url 'task-messages' task_id=task.id %}" data-frames-url="{% url 'task-frames' task_id=task.id %}" data-cancel-url="{% url 'task-cancel' task_id=task.id %}" data-resume-url="{% url 'task-resume' task_id=task.id %}" data-terminal-statuses="completed,failed,cancelled,interrupted,timed_out">
   <section class="card task-summary">
     <div class="summary-grid">
       <div><span class="label">Тип</span><strong id="task-type">{{ task.task_type }}</strong></div>
@@ -55,6 +55,20 @@
     <section class="card"><h2>Конечный результат</h2><pre id="result">{% if task.result is not None %}{{ task.result|json_pretty }}{% else %}Нет данных{% endif %}</pre></section>
   </div>
   <section class="card"><h2>Checkpoint</h2><p id="checkpoint-time" class="muted">{% if task.checkpoint_updated_at %}Последнее сохранение: {{ task.checkpoint_updated_at|date:"d.m.Y H:i:s" }} UTC{% else %}Checkpoint ещё не сохранён.{% endif %}</p><pre id="checkpoint">{% if task.checkpoint is not None %}{{ task.checkpoint|json_pretty }}{% else %}Нет данных{% endif %}</pre></section>
+  {% if task.task_type == "sierpinski" %}
+  <section class="card" id="frames-card">
+    <h2>Эволюция треугольника Серпинского</h2>
+    <p id="frame-status" class="muted">Загрузка сохранённых кадров…</p>
+    <canvas id="sierpinski-canvas" width="640" height="520" aria-label="Визуализация треугольника Серпинского"></canvas>
+    <div class="frame-controls">
+      <button id="previous-frame" class="button" type="button">← Предыдущий кадр</button>
+      <input id="frame-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Сохранённый шаг">
+      <button id="next-frame" class="button" type="button">Следующий кадр →</button>
+      <button id="latest-frame" class="button primary" type="button">Последний кадр</button>
+    </div>
+    <p id="frame-selection" class="muted">Кадр не выбран.</p>
+  </section>
+  {% endif %}
   <section class="card"><h2>История сообщений</h2><div id="messages" class="messages"><p class="muted">Сообщений пока нет.</p></div></section>
 </div>
 {{ task_json|json_script:"initial-task" }}

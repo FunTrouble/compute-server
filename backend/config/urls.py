@@ -31,6 +31,16 @@ urlpatterns = [
         name="task-messages",
     ),
     path(
+        "api/tasks/<uuid:task_id>/frames/",
+        job_views.task_frames,
+        name="task-frames",
+    ),
+    path(
+        "api/tasks/<uuid:task_id>/frames/<int:frame_id>/",
+        job_views.task_frame_detail,
+        name="task-frame-detail",
+    ),
+    path(
         "api/tasks/<uuid:task_id>/cancel/",
         job_views.task_cancel,
         name="task-cancel",

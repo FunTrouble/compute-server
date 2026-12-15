@@ -1,6 +1,6 @@
 # Модуль `computations`: реестр и dispatcher
 
-**Состояние на 13.12.2026:** `square`, `progress_test`, reporter, dispatcher, bounded-process timeout и resume-контракт реализованы и проверены на этапе 3.1. Настоящие научные алгоритмы не входят в MVP.
+**Состояние на 15.12.2026:** `square` и `progress_test` сохранены для обратной совместимости; этап 7 добавляет демонстрационные `factorial`, `prime_check`, `sierpinski`, TaskFrame reporter и Canvas-контракт.
 
 ## Ответственность
 
@@ -9,6 +9,7 @@
 - единый dispatcher, вызываемый Procrastinate job `process_task` по UUID;
 - `ComputationReporter` для прогресса, сообщений и последнего состояния;
 - управляемое выполнение задач с бюджетом и корректное завершение child process.
+- передачу и ограниченное сохранение кадров эволюции, включая timeout-child.
 
 **Не отвечает:** за владельца, лимиты, HTTP и переходы Task — это [jobs](../jobs/JOBS.md).
 
@@ -22,10 +23,14 @@ reporter.report(
     message="Completed step 2/10.",
     partial_result={"completed_steps": 2},
     checkpoint={"version": "1.0", "step": 2},
+    frame={"step": 2, "value": "..."},
+    frame_step=2,
 )
 ```
 
 `progress`/`message` можно передавать без state. Каждый успешный event атомарно заменяет `partial_result` и `checkpoint` Task; `checkpoint_updated_at` обновляется при checkpoint. Reporter возвращает `False`, если Task уже terminal (или была подтверждённо прервана); вычислитель не должен считать такое событие успешным. Worker отдельно сохраняет историю `TaskMessage`.
+
+`frame` — отдельное JSON-состояние для истории `TaskFrame`; `frame_step` — номер алгоритмического шага. Reporter применяет `Task.frame_interval`, лимит `MAX_TASK_FRAMES` и лимит UTF-8 JSON `MAX_TASK_FRAME_BYTES`. В bounded child кадр проходит через pipe как сериализованное событие, затем сохраняется родительским reporter.
 
 Checkpoint — собственный формат зарегистрированного модуля, а не универсальный снимок Python-процесса. Resume допустим только после проверки версии, структуры и значений модулем. Один процент прогресса сам по себе не является восстановимым состоянием.
 
@@ -33,6 +38,9 @@ Checkpoint — собственный формат зарегистрирова�
 
 - `square`, версия `1.0`: `{"value": integer}` → квадрат; сохранён для обратной совместимости, resume не поддерживает.
 - `progress_test`, версия `1.0`: `{"steps": 1..100, "step_duration_ms": 0..10000, "fail_at": integer|null}`. Каждый шаг сообщает progress/message, пишет `{version, step}` checkpoint и `{completed_steps}` partial result; `fail_at` воспроизводимо проверяет ошибку. При resume продолжает с `step + 1`, поэтому итог совпадает с непрерывным запуском.
+- `factorial`, версия `1.0`: `{"n": 0..1000, "step_duration_ms": 0..10000}`. Результат и состояние хранятся десятичными строками, поэтому большие целые не теряются в JSON/JavaScript; resume продолжает с точного значения checkpoint.
+- `prime_check`, версия `1.0`: `{"number": 0..10^12, "step_duration_ms": 0..10000}`. Делители проверяются последовательно от 2 до `isqrt(number)`, а найденный делитель завершает задачу досрочно.
+- `sierpinski`, версия `1.0`: `{"depth": 0..10, "step_duration_ms": 0..10000}`. Каждый уровень — кадр и checkpoint; кадр содержит только `version`, `depth`, `level`, а Canvas восстанавливает геометрию локально.
 
 ## Dispatcher и timeout
 
@@ -50,6 +58,8 @@ Checkpoint — собственный формат зарегистрирова�
 - [x] `ComputationReporter` атомарно записывает progress, messages, partial result и checkpoint только для running Task.
 - [x] `square` совместим со старым контрактом.
 - [x] `progress_test` воспроизводимо проверяет успех, ошибку, timeout и resume.
+- [x] `factorial`, `prime_check` и `sierpinski` проверяют границы, progress, partial result, checkpoint/resume и задержку.
+- [x] Кадры проходят через обычный и bounded-child reporter, сохраняются после завершения и защищены API владельца.
 - [x] Timeout не оставляет фонового child process и не запускает retry.
 
 **Связи:** [jobs](../jobs/JOBS.md) · [infrastructure](../../infrastructure/INFRASTRUCTURE.md) · [общая архитектура](../../ARCHITECTURE.md).

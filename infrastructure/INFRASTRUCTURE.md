@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 13.12.2026:** инфраструктура этапов 0–6 проверена в Ubuntu VM. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers работают. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 15.12.2026:** инфраструктура этапов 0–6 проверена в Ubuntu VM; этап 7 использует ту же схему без новых сервисов. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
@@ -13,6 +13,8 @@
 
 Procrastinate не требует Redis или отдельного queue service. Планировщик этапа 3.1 — переопределённый `JobManager` внутри worker: отдельная команда получает scheduler lock, затем на том же PostgreSQL-соединении в одной reservation-транзакции читаются и резервируются jobs; второй очереди нет. `MAX_OVERTAKES=5` настраивается через `.env` вместе с лимитами 20/5.
 
+Для истории кадров используются `MAX_TASK_FRAMES=1000`, `MAX_TASK_FRAME_BYTES=262144`, `DEFAULT_TASK_FRAME_INTERVAL=1` и `MAX_TASK_FRAME_INTERVAL=1000`. Эти ограничения применяются приложением, не требуют отдельного сервиса и не меняют планировщик.
+
 ```bash
 docker compose build --pull=false
 docker compose up -d --scale worker=2
@@ -20,7 +22,7 @@ docker compose ps
 curl --fail http://127.0.0.1:8000/health/
 ```
 
-Не удалять `postgres_data`: volume сохраняет пользовательские Task, checkpoints и queue history, но сам backup не заменяет.
+Не удалять `postgres_data`: volume сохраняет пользовательские Task, checkpoints, TaskFrame и queue history, но сам backup не заменяет.
 
 ## Worker, timeout и процессы
 
@@ -57,7 +59,7 @@ docker compose exec -T -e RESTORE_DB="$restore_db" db sh -c \
 rm -rf "$backup_dir"
 ```
 
-До удаления временной базы нужно проверить пользователей, задачи и их статусы, `result`, `partial_result`, `checkpoint`, сообщения и записи `procrastinate_jobs`. Команды не выполняются поверх рабочей `POSTGRES_DB`.
+До удаления временной базы нужно проверить пользователей, задачи и их статусы, `result`, `partial_result`, `checkpoint`, TaskFrame, сообщения и записи `procrastinate_jobs`. Команды не выполняются поверх рабочей `POSTGRES_DB`.
 
 ## Адресный recovery
 

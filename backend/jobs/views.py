@@ -9,7 +9,7 @@ from django.views.decorators.http import require_http_methods
 
 from computations.registry import get_computation
 
-from .models import Task
+from .models import Task, TaskFrame
 from .services import (
     TaskCancellationError,
     TaskCreationError,
@@ -18,6 +18,7 @@ from .services import (
     cancel_queued_task,
     create_task,
     resume_task,
+    validate_frame_interval,
     validate_time_limit,
 )
 
@@ -61,6 +62,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         ),
         "error": task.error,
         "time_limit_seconds": task.time_limit_seconds,
+        "frame_interval": task.frame_interval,
+        "frame_count": task.frames.count(),
         "overtake_count": task.overtake_count,
         "parent_task": str(task.parent_task_id) if task.parent_task_id else None,
         "can_resume": can_resume,
@@ -72,29 +75,33 @@ def _serialize_task(task: Task) -> dict[str, Any]:
 
 def _validate_payload(
     payload: Any,
-) -> tuple[str | None, dict[str, Any] | None, int | None, str | None]:
+) -> tuple[str | None, dict[str, Any] | None, int | None, int | None, str | None]:
     if not isinstance(payload, dict):
-        return None, None, None, "JSON body must be an object."
+        return None, None, None, None, "JSON body must be an object."
 
     task_type = payload.get("task_type")
     parameters = payload.get("parameters")
     if not isinstance(task_type, str) or not task_type:
-        return None, None, None, "task_type must be a non-empty string."
+        return None, None, None, None, "task_type must be a non-empty string."
     computation = get_computation(task_type)
     if computation is None:
-        return None, None, None, "Unknown task_type."
+        return None, None, None, None, "Unknown task_type."
     if not isinstance(parameters, dict):
-        return None, None, None, "parameters must be a JSON object."
+        return None, None, None, None, "parameters must be a JSON object."
 
     try:
         computation.validate(parameters)
     except ValueError as exc:
-        return None, None, None, str(exc)
+        return None, None, None, None, str(exc)
     try:
         time_limit_seconds = validate_time_limit(payload.get("time_limit_seconds"))
     except ValueError as exc:
-        return None, None, None, str(exc)
-    return task_type, parameters, time_limit_seconds, None
+        return None, None, None, None, str(exc)
+    try:
+        frame_interval = validate_frame_interval(payload.get("frame_interval"))
+    except ValueError as exc:
+        return None, None, None, None, str(exc)
+    return task_type, parameters, time_limit_seconds, frame_interval, None
 
 
 @require_http_methods(["GET", "POST"])
@@ -112,7 +119,7 @@ def task_collection(request):
     except (UnicodeDecodeError, JSONDecodeError):
         return JsonResponse({"error": "Request body must contain valid JSON."}, status=400)
 
-    task_type, parameters, time_limit_seconds, error = _validate_payload(payload)
+    task_type, parameters, time_limit_seconds, frame_interval, error = _validate_payload(payload)
     if error:
         return JsonResponse({"error": error}, status=400)
 
@@ -122,6 +129,7 @@ def task_collection(request):
             task_type=task_type,
             parameters=parameters,
             time_limit_seconds=time_limit_seconds,
+            frame_interval=frame_interval,
         )
     except TaskLimitExceeded as exc:
         return JsonResponse({"error": str(exc)}, status=429)
@@ -162,6 +170,46 @@ def task_messages(request, task_id):
             ]
         }
     )
+
+
+def _serialize_frame(frame):
+    return {
+        "id": frame.id,
+        "step": frame.step,
+        "saved_at": frame.saved_at.isoformat(),
+        "data": frame.data,
+    }
+
+
+@require_http_methods(["GET"])
+def task_frames(request, task_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    task = Task.objects.filter(owner=request.user, id=task_id).first()
+    if task is None:
+        return JsonResponse({"error": "Task not found."}, status=404)
+    frames = task.frames.all()
+    return JsonResponse(
+        {
+            "task_id": str(task.id),
+            "frames": [_serialize_frame(frame) for frame in frames],
+            "count": frames.count(),
+        }
+    )
+
+
+@require_http_methods(["GET"])
+def task_frame_detail(request, task_id, frame_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    saved = TaskFrame.objects.filter(
+        id=frame_id, task_id=task_id, task__owner=request.user
+    ).first()
+    if saved is None:
+        return JsonResponse({"error": "Frame not found."}, status=404)
+    return JsonResponse(_serialize_frame(saved))
 
 
 @require_http_methods(["POST"])

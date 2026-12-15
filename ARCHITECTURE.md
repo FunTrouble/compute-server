@@ -1,6 +1,6 @@
 # Архитектура compute-server
 
-**Состояние на 13.12.2026:** этап 6 завершён; UI-дефект resume-формы исправлен, контейнерные интеграционные, конкурентные, fault-injection и backup/restore проверки пройдены. Полный GUI-прогон ограничен недоступностью интегрированного браузерного инструмента; HTTP fallback выполнен. Это модульный монолит Django + PostgreSQL + Procrastinate; UI не меняет очередь.
+**Состояние на 15.12.2026:** этап 7 реализуется поверх проверенного этапа 6. Это модульный монолит Django + PostgreSQL + Procrastinate; UI не меняет очередь.
 
 ```mermaid
 flowchart LR
@@ -8,8 +8,8 @@ flowchart LR
     Web -->|Task + process_task, одна транзакция| DB[(PostgreSQL)]
     Worker1[Procrastinate worker 1] -->|атомарное reservation| DB
     Worker2[Procrastinate worker 2] -->|атомарное reservation| DB
-    Worker1 -->|dispatcher/reporter| Compute1[registered computation]
-    Worker2 -->|dispatcher/reporter| Compute2[registered computation]
+    Worker1 -->|dispatcher/reporter + frames| Compute1[registered computation]
+    Worker2 -->|dispatcher/reporter + frames| Compute2[registered computation]
 ```
 
 PostgreSQL хранит и предметные таблицы, и внутреннюю очередь Procrastinate. Redis, Celery, второй брокер и отдельный постоянно работающий сервис вычислений не добавляются. Worker запускается с `concurrency=1`; Compose может масштабировать один и тот же worker до двух экземпляров.
@@ -29,7 +29,7 @@ PostgreSQL хранит и предметные таблицы, и внутре�
 1. POST проверяет JSON, владельца/сессию, task type и необязательный положительный `time_limit_seconds`.
 2. `transaction.atomic()` блокирует singleton `TaskAdmissionLock`, проверяет global 20/per-user 5, создаёт `Task` и Procrastinate `process_task` с одним UUID, записывает `queue_job_id` и commit-ит обе записи.
 3. `PriorityJobManager.fetch_job()` блокирует ту же строку, выбирает и резервирует согласованную пару Task/job. При выборе Task сразу становится `running`; `started_at` — момент reservation.
-4. Dispatcher атомарно получает одно execution-разрешение через `Task.execution_claimed_at`, затем выбирает registry computation. Reporter пишет progress/message/partial result/checkpoint только при `running`; terminal update условен.
+4. Dispatcher атомарно получает одно execution-разрешение через `Task.execution_claimed_at`, затем выбирает registry computation. Reporter пишет progress/message/partial result/checkpoint и ограниченную историю `TaskFrame` только при `running`; terminal update условен.
 5. Результат завершает Task в `completed`; ошибка — `failed`; отмена — `cancelled`; подтверждённая потеря — `interrupted`; исчерпанный budget — `timed_out`.
 
 ## Планирование и конкурентность
@@ -54,6 +54,8 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 
 `Task.partial_result` и `Task.checkpoint` — последнее JSON-состояние без истории; `checkpoint_updated_at` отражает успешную запись; `parent_task` связывает только новую задачу resume с родителем. Checkpoint принадлежит вычислителю, проверяется его version/validator и не принимается от пользователя.
 
+`TaskFrame` — отдельная сохраняемая история кадров (`task`, `step`, `saved_at`, `data`) для просмотра эволюции. Количество, размер JSON и интервал кадров ограничиваются настройками; кадры не заменяют partial result и checkpoint и не удаляются при terminal status. API кадров повторно проверяет владельца задачи.
+
 Бюджет расходуется с reservation и контролируется monotonic clock. Ограниченная задача исполняется в дочернем процессе, который получает `PR_SET_PDEATHSIG`; worker принимает events и завершает child на deadline. Timeout сохраняет последнее уже committed состояние, ставит `finished_at`, освобождает worker, не создаёт retry и не оставляет дочерний процесс. Внутренний Procrastinate job после корректного dispatcher return — `succeeded`, а пользовательский Task — `timed_out`; эти статусы не обязаны совпадать.
 
 Точность остановки ограничена polling, ограниченным размером batches IPC, PostgreSQL и планированием ОС; SLA до миллисекунды не заявляется. Worker дожидается завершения/принудительно завершает child до освобождения queue slot. Recovery сохраняет `execution_claimed_at` и не выдаёт повторное execution-разрешение. Отсутствие heartbeat не считается доказательством отказа: recovery требует `--confirm-worker-failure` и адресный `--worker-id` либо `--job-id`, проверяет job/Task/worker и не удаляет checkpoint.
@@ -63,6 +65,8 @@ Procrastinate 3.12.0 static priority не даёт строгого ограни
 - Этап 4 завершён: registration, login/logout, роли и Django Admin проверены; серверная проверка владельца и активной учётной записи сохраняется.
 - Этап 5 реализован: браузерный UI для создания задачи, отображения `queued/running/completed/failed/cancelled/interrupted/timed_out`, progress, сообщений, partial result/checkpoint и кнопки resume только при серверно подтверждённом checkpoint.
 - Этап 6 завершён: 58 Django-тестов `OK`, live HTTP, два workers, лимиты, scheduler, restart, recovery и backup/restore проверены; GUI-инструмент остаётся ограничением.
-- Этап 6.1 согласован, но не начат: демонстрационные вычислительные модули и визуализация эволюции.
+- Этап 7 реализует `factorial`, `prime_check`, `sierpinski`, TaskFrame API и Canvas-просмотр; финальная приёмка этапа фиксируется в `PLAN.md` после полного набора проверок.
+- Этап 8 — отдельный редизайн интерфейса и UX; в текущий этап не входит.
+- Этап 9 — финальное тестирование и подготовка демонстрации; в текущий этап не входит.
 
 **Связи:** [jobs](backend/jobs/JOBS.md) · [computations](backend/computations/COMPUTATIONS.md) · [ui](backend/ui/UI.md) · [infrastructure](infrastructure/INFRASTRUCTURE.md).

@@ -54,16 +54,32 @@ def _task_payload(form: TaskCreateForm) -> dict:
     task_type = form.cleaned_data["task_type"]
     if task_type == "square":
         parameters = {"value": form.cleaned_data["square_value"]}
-    else:
+    elif task_type == "progress_test":
         parameters = {
             "steps": form.cleaned_data["steps"],
             "step_duration_ms": form.cleaned_data["step_duration_ms"],
             "fail_at": form.cleaned_data["fail_at"],
         }
+    elif task_type == "factorial":
+        parameters = {
+            "n": form.cleaned_data["factorial_n"],
+            "step_duration_ms": form.cleaned_data["factorial_step_duration_ms"],
+        }
+    elif task_type == "prime_check":
+        parameters = {
+            "number": form.cleaned_data["prime_number"],
+            "step_duration_ms": form.cleaned_data["prime_step_duration_ms"],
+        }
+    else:
+        parameters = {
+            "depth": form.cleaned_data["sierpinski_depth"],
+            "step_duration_ms": form.cleaned_data["sierpinski_step_duration_ms"],
+        }
     return {
         "task_type": task_type,
         "parameters": parameters,
         "time_limit_seconds": form.cleaned_data["time_limit_seconds"],
+        "frame_interval": form.cleaned_data["frame_interval"],
     }
 
 
@@ -75,6 +91,7 @@ def _create_from_form(request: HttpRequest, form: TaskCreateForm):
             task_type=payload["task_type"],
             parameters=payload["parameters"],
             time_limit_seconds=validate_time_limit(payload["time_limit_seconds"]),
+            frame_interval=payload["frame_interval"],
         )
     except (ValueError, TaskLimitExceeded, TaskCreationError) as exc:
         form.add_error(None, str(exc))

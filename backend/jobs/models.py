@@ -66,6 +66,7 @@ class Task(models.Model):
     checkpoint_updated_at = models.DateTimeField(null=True, blank=True)
     error = models.TextField(null=True, blank=True)
     time_limit_seconds = models.PositiveIntegerField(null=True, blank=True)
+    frame_interval = models.PositiveIntegerField(default=1)
     overtake_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
@@ -123,6 +124,24 @@ class Task(models.Model):
 
     def __str__(self):
         return f"{self.id} ({self.task_type}, {self.status})"
+
+
+class TaskFrame(models.Model):
+    """Immutable-by-step history of computation states for visualization."""
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="frames")
+    step = models.PositiveIntegerField()
+    saved_at = models.DateTimeField(auto_now_add=True)
+    data = models.JSONField()
+
+    class Meta:
+        ordering = ("step", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("task", "step"), name="jobs_taskframe_task_step_unique"
+            )
+        ]
+        indexes = [models.Index(fields=("task", "step"))]
 
 
 class TaskMessage(models.Model):
