@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import wraps
 
+from django.conf import settings
 from django.contrib.auth import logout
 from django.contrib.auth.views import redirect_to_login
 from django.http import HttpRequest, HttpResponse
@@ -76,6 +77,7 @@ def _task_payload(form: TaskCreateForm) -> dict:
             "step_duration_ms": form.cleaned_data["sierpinski_step_duration_ms"],
         }
     return {
+        "name": form.cleaned_data["name"].strip(),
         "task_type": task_type,
         "parameters": parameters,
         "time_limit_seconds": form.cleaned_data["time_limit_seconds"],
@@ -88,12 +90,23 @@ def _create_from_form(request: HttpRequest, form: TaskCreateForm):
     try:
         task = create_task(
             owner=request.user,
+            name=payload["name"],
             task_type=payload["task_type"],
             parameters=payload["parameters"],
             time_limit_seconds=validate_time_limit(payload["time_limit_seconds"]),
             frame_interval=payload["frame_interval"],
         )
-    except (ValueError, TaskLimitExceeded, TaskCreationError) as exc:
+    except TaskLimitExceeded as exc:
+        if exc.scope == "user":
+            form.add_error(
+                None,
+                "Проявите немного терпения. Одновременно можно иметь не более пяти незавершённых задач. "
+                "Дождитесь завершения одной из них или отмените задачу, ожидающую в очереди",
+            )
+        else:
+            form.add_error(None, "Очередь вычислений заполнена. Попробуйте повторить позже.")
+        return None
+    except (ValueError, TaskCreationError) as exc:
         form.add_error(None, str(exc))
         return None
     return task
@@ -107,18 +120,79 @@ def home(request: HttpRequest) -> HttpResponse:
 
 @active_login_required
 def task_list(request: HttpRequest) -> HttpResponse:
+    query = request.GET.get("q", "").strip()
+    selected_status = request.GET.get("status", "")
     tasks = Task.objects.filter(owner=request.user)
-    return render(request, "ui/task_list.html", {"tasks": tasks})
+    if query:
+        tasks = tasks.filter(name__icontains=query)
+    valid_statuses = {choice[0] for choice in Task.Status.choices}
+    if selected_status in valid_statuses:
+        tasks = tasks.filter(status=selected_status)
+    active_count = Task.objects.filter(
+        owner=request.user, status__in=(Task.Status.QUEUED, Task.Status.RUNNING)
+    ).count()
+    summary = {
+        status: Task.objects.filter(owner=request.user, status=status).count()
+        for status in (Task.Status.QUEUED, Task.Status.RUNNING, Task.Status.COMPLETED)
+    }
+    return render(
+        request,
+        "ui/task_list.html",
+        {
+            "tasks": tasks,
+            "query": query,
+            "selected_status": selected_status,
+            "status_choices": Task.Status.choices,
+            "active_count": active_count,
+            "active_limit": settings.MAX_UNFINISHED_TASKS_PER_USER,
+            "summary": summary,
+        },
+    )
 
 
 @active_login_required
 def task_create(request: HttpRequest) -> HttpResponse:
-    form = TaskCreateForm(request.POST or None)
+    initial = None
+    repeated_task = None
+    if request.method == "GET" and request.GET.get("repeat"):
+        repeated_task = Task.objects.filter(
+            owner=request.user, id=request.GET.get("repeat")
+        ).first()
+        if repeated_task:
+            initial = {
+                "name": repeated_task.name,
+                "task_type": repeated_task.task_type,
+                "time_limit_seconds": repeated_task.time_limit_seconds,
+                "frame_interval": repeated_task.frame_interval,
+            }
+            for key, value in repeated_task.parameters.items():
+                field_name = {
+                    "square": {"value": "square_value"},
+                    "progress_test": {"steps": "steps", "step_duration_ms": "step_duration_ms", "fail_at": "fail_at"},
+                    "factorial": {"n": "factorial_n", "step_duration_ms": "factorial_step_duration_ms"},
+                    "prime_check": {"number": "prime_number", "step_duration_ms": "prime_step_duration_ms"},
+                    "sierpinski": {"depth": "sierpinski_depth", "step_duration_ms": "sierpinski_step_duration_ms"},
+                }[repeated_task.task_type].get(key)
+                if field_name:
+                    initial[field_name] = value
+    form = TaskCreateForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         task = _create_from_form(request, form)
         if task is not None:
             return redirect("task-page", task_id=task.id)
-    return render(request, "ui/task_create.html", {"form": form})
+    active_count = Task.objects.filter(
+        owner=request.user, status__in=(Task.Status.QUEUED, Task.Status.RUNNING)
+    ).count()
+    return render(
+        request,
+        "ui/task_create.html",
+        {
+            "form": form,
+            "active_count": active_count,
+            "active_limit": settings.MAX_UNFINISHED_TASKS_PER_USER,
+            "repeated_task": repeated_task,
+        },
+    )
 
 
 @active_login_required
@@ -131,6 +205,8 @@ def task_page(request: HttpRequest, task_id) -> HttpResponse:
     resume_available = _can_resume(task) and task.status in Task.TERMINAL_STATUSES
     task_json = {
         "id": str(task.id),
+        "name": task.name,
+        "task_type": task.task_type,
         "status": task.status,
         "progress": task.progress,
         "time_limit_seconds": task.time_limit_seconds,

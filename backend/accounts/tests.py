@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -12,6 +13,36 @@ User = get_user_model()
 
 
 class AuthenticationTests(TestCase):
+    def test_registration_sends_welcome_email_without_password(self):
+        with patch("accounts.views.send_mail") as send_mail:
+            response = self.client.post(
+                reverse("register"),
+                {
+                    "username": "mail-user",
+                    "email": "mail-user@example.test",
+                    "password1": "safe-long-password-123",
+                    "password2": "safe-long-password-123",
+                },
+            )
+        self.assertRedirects(response, reverse("login"))
+        send_mail.assert_called_once()
+        self.assertIn("mail-user", send_mail.call_args.args[1])
+        self.assertNotIn("safe-long-password-123", send_mail.call_args.args[1])
+
+    def test_registration_survives_welcome_email_failure(self):
+        with patch("accounts.views.send_mail", side_effect=OSError("SMTP down")):
+            response = self.client.post(
+                reverse("register"),
+                {
+                    "username": "mail-failure-user",
+                    "email": "failure@example.test",
+                    "password1": "safe-long-password-123",
+                    "password2": "safe-long-password-123",
+                },
+            )
+        self.assertRedirects(response, reverse("login"))
+        self.assertTrue(User.objects.filter(username="mail-failure-user").exists())
+
     def test_registration_accepts_optional_email_and_ignores_privilege_fields(self):
         response = self.client.post(
             reverse("register"),
@@ -46,7 +77,7 @@ class AuthenticationTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "A user with that username already exists")
+        self.assertContains(response, "Пользователь с таким логином уже существует")
         self.assertEqual(User.objects.filter(username="taken").count(), 1)
 
     def test_registration_uses_standard_password_validation(self):
@@ -90,6 +121,40 @@ class AuthenticationTests(TestCase):
             ).status_code,
             403,
         )
+
+    def test_invalid_login_has_a_clear_russian_message(self):
+        response = self.client.post(
+            reverse("login"), {"username": "missing", "password": "wrong"}
+        )
+        self.assertContains(response, "Неверный логин или пароль")
+
+    def test_password_change_and_reset_use_django_flows(self):
+        user = User.objects.create_user(
+            username="password-user",
+            email="password-user@example.test",
+            password="safe-password-123",
+        )
+        self.client.force_login(user)
+        response = self.client.post(
+            reverse("password-change"),
+            {
+                "old_password": "safe-password-123",
+                "new_password1": "new-safe-password-456",
+                "new_password2": "new-safe-password-456",
+            },
+        )
+        self.assertRedirects(response, reverse("password-change-done"))
+        self.assertTrue(self.client.login(username=user.username, password="new-safe-password-456"))
+
+        self.client.logout()
+        known = self.client.post(
+            reverse("password-reset"), {"email": user.email}
+        )
+        unknown = self.client.post(
+            reverse("password-reset"), {"email": "nobody@example.test"}
+        )
+        self.assertRedirects(known, reverse("password-reset-done"))
+        self.assertRedirects(unknown, reverse("password-reset-done"))
 
 
 class AccessControlTests(TestCase):

@@ -4,9 +4,16 @@
   <section class="card form-card auth-card">
   <p class="eyebrow">Вычислительный сервер</p>
   <h1>Регистрация</h1>
-  <form method="post">
+  <p class="muted">Создайте аккаунт для запуска вычислений и просмотра их истории.</p>
+  <form method="post" novalidate>
     {% csrf_token %}
-    {{ form.as_p }}
+    {% for field in form %}
+      <div class="field{% if field.errors %} field-invalid{% endif %}">
+        {{ field.label_tag }}{{ field }}
+        {% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}
+        {{ field.errors }}
+      </div>
+    {% endfor %}
     <button class="button primary" type="submit">Зарегистрироваться</button>
   </form>
   <p>Уже зарегистрированы? <a href="{% url 'login' %}">Войти</a></p>

@@ -2,38 +2,8 @@
 {% load ui_tags %}
 {% block title %}Мои задачи — Вычислительный сервер{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <p class="eyebrow">Личный кабинет</p>
-    <h1>Мои задачи</h1>
-  </div>
-  <a class="button primary" href="{% url 'task-create' %}">Создать задачу</a>
-</div>
-<section class="card">
-  {% if tasks %}
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Тип</th><th>Статус</th><th>Параметры</th><th>Бюджет</th><th>Создана</th><th></th></tr></thead>
-        <tbody>
-        {% for task in tasks %}
-          <tr>
-            <td><strong>{{ task.task_type }}</strong><br><span class="muted">{{ task.id }}</span></td>
-            <td><span class="status status-{{ task.status }}">{{ task.status|status_ru }}</span></td>
-            <td><pre>{{ task.parameters|json_pretty }}</pre></td>
-            <td>{% if task.time_limit_seconds %}{{ task.time_limit_seconds }} с{% else %}Без ограничения{% endif %}</td>
-            <td>{{ task.created_at|date:"d.m.Y H:i:s" }}</td>
-            <td><a href="{% url 'task-page' task_id=task.id %}">Открыть</a></td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  {% else %}
-    <div class="empty-state">
-      <h2>Задач пока нет</h2>
-      <p>Создайте первую тестовую задачу, чтобы увидеть её выполнение.</p>
-      <a class="button primary" href="{% url 'task-create' %}">Создать задачу</a>
-    </div>
-  {% endif %}
-</section>
+<div class="page-heading"><div><p class="eyebrow">Личный кабинет</p><h1>Мои задачи</h1><p class="muted">Ваши вычисления, результаты и история выполнения в одном месте.</p></div><a class="button primary" href="{% url 'task-create' %}">+ Создать задачу</a></div>
+<div class="summary-grid dashboard-summary"><div class="card summary-card"><span class="label">В очереди</span><strong>{{ summary.queued }}</strong></div><div class="card summary-card"><span class="label">Выполняются</span><strong>{{ summary.running }}</strong></div><div class="card summary-card"><span class="label">Завершены</span><strong>{{ summary.completed }}</strong></div><div class="card summary-card accent-card"><span class="label">Активные задачи</span><strong>{{ active_count }} / {{ active_limit }}</strong></div></div>
+<section class="card filters"><form method="get"><div class="filter-search"><label for="task-search">Поиск по названию</label><input id="task-search" type="search" name="q" value="{{ query }}" placeholder="Например, расчёт сетки"></div><div><label for="task-status">Статус</label><select id="task-status" name="status"><option value="">Все статусы</option>{% for value, label in status_choices %}<option value="{{ value }}"{% if selected_status == value %} selected{% endif %}>{{ value|status_ru }}</option>{% endfor %}</select></div><button class="button" type="submit">Применить</button>{% if query or selected_status %}<a class="button" href="{% url 'task-list' %}">Сбросить</a>{% endif %}</form></section>
+<section class="card">{% if tasks %}<div class="table-wrap"><table><thead><tr><th>Задача</th><th>Вычислитель</th><th>Статус</th><th>Прогресс</th><th>Бюджет</th><th>Создана</th><th></th></tr></thead><tbody>{% for task in tasks %}<tr><td><strong>{% if task.name %}{{ task.name }}{% else %}Без названия{% endif %}</strong><br><span class="muted task-id">{{ task.id }}</span><details class="inline-technical"><summary>Параметры</summary><pre>{{ task.parameters|json_pretty }}</pre></details></td><td><strong>{{ task.task_type|task_type_ru }}</strong></td><td><span class="status status-{{ task.status }}">{{ task.status|status_ru }}</span></td><td>{% if task.progress is not None %}<div class="mini-progress"><span style="width:{{ task.progress }}%"></span></div><small>{{ task.progress }}%</small>{% else %}<span class="muted">—</span>{% endif %}</td><td>{% if task.time_limit_seconds %}{{ task.time_limit_seconds }} с{% else %}Без ограничения{% endif %}</td><td>{{ task.created_at|date:"d.m.Y H:i" }}</td><td><a class="button small-button" href="{% url 'task-page' task_id=task.id %}">Открыть</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><div class="empty-icon">∑</div><h2>{% if query or selected_status %}Ничего не найдено{% else %}Задач пока нет{% endif %}</h2><p>{% if query or selected_status %}Измените запрос или фильтр.{% else %}Создайте первую задачу, чтобы увидеть её выполнение и результат.{% endif %}</p>{% if not query and not selected_status %}<a class="button primary" href="{% url 'task-create' %}">Создать задачу</a>{% endif %}</div>{% endif %}</section>
 {% endblock %}

@@ -123,7 +123,7 @@ class TaskFrameTests(TransactionTestCase):
         dispatch_task(str(task.id))
         task.refresh_from_db()
         self.assertEqual(task.status, Task.Status.COMPLETED)
-        self.assertEqual(list(task.frames.values_list("step", flat=True)), [2, 4])
+        self.assertEqual(list(task.frames.values_list("step", flat=True)), [2, 4, 5])
         self.assertEqual(task.partial_result["current"], "120")
         self.assertEqual(task.checkpoint["step"], 5)
 
@@ -158,6 +158,21 @@ class TaskFrameTests(TransactionTestCase):
         self.assertTrue(report_task_event(task_id=str(task.id), frame={"step": 0}, frame_step=0))
         with self.assertRaises(ValueError):
             report_task_event(task_id=str(task.id), frame={"step": 1}, frame_step=1)
+
+    @override_settings(MAX_TASK_FRAMES=2)
+    def test_frame_limit_does_not_fail_math_and_final_frame_is_reserved(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="factorial",
+            parameters={"n": 5, "step_duration_ms": 0},
+            frame_interval=2,
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.COMPLETED)
+        self.assertEqual(task.result["factorial"], "120")
+        self.assertEqual(task.frames.count(), 2)
+        self.assertEqual(task.frames.order_by("step").last().step, 5)
 
     @override_settings(MAX_TASK_FRAME_BYTES=20)
     def test_frame_size_limit_is_enforced(self):
@@ -844,6 +859,26 @@ class Stage31ApiAndStateTests(TestCase):
                 }
             )
             self.assertEqual(response.status_code, 400)
+
+    @override_settings(MAX_UNFINISHED_TASKS=5, MAX_UNFINISHED_TASKS_PER_USER=1)
+    def test_user_limit_response_identifies_personal_limit(self):
+        self.assertEqual(
+            self.post_task({"task_type": "square", "parameters": {"value": 1}}).status_code,
+            201,
+        )
+        response = self.post_task({"task_type": "square", "parameters": {"value": 2}})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["code"], "user_limit")
+
+    @override_settings(MAX_UNFINISHED_TASKS=1, MAX_UNFINISHED_TASKS_PER_USER=5)
+    def test_global_limit_response_identifies_queue_limit(self):
+        self.assertEqual(
+            self.post_task({"task_type": "square", "parameters": {"value": 1}}).status_code,
+            201,
+        )
+        response = self.post_task({"task_type": "square", "parameters": {"value": 2}})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["code"], "global_limit")
 
     def test_successful_report_replaces_checkpoint_and_partial_result_atomically(self):
         task = create_task(

@@ -19,6 +19,10 @@ class TaskCreationError(Exception):
 class TaskLimitExceeded(TaskCreationError):
     """The global or per-user unfinished task limit was reached."""
 
+    def __init__(self, message: str, *, scope: str):
+        super().__init__(message)
+        self.scope = scope
+
 
 class TaskCancellationError(Exception):
     """A queued task could not be cancelled."""
@@ -65,6 +69,7 @@ def _validate_json_value(value: Any, field_name: str) -> None:
 def create_task(
     *,
     owner: Any,
+    name: str = "",
     task_type: str,
     parameters: dict[str, Any],
     time_limit_seconds: int | None = None,
@@ -85,6 +90,8 @@ def create_task(
     if computation is None:
         raise TaskCreationError("Unknown task type.")
     try:
+        if not isinstance(name, str) or len(name) > 200:
+            raise ValueError("name must be a string of no more than 200 characters.")
         time_limit_seconds = validate_time_limit(time_limit_seconds)
         _validate_json_value(parameters, "parameters")
         _validate_json_value(checkpoint, "checkpoint")
@@ -104,17 +111,20 @@ def create_task(
         if unfinished.count() >= settings.MAX_UNFINISHED_TASKS:
             raise TaskLimitExceeded(
                 f"The global limit of {settings.MAX_UNFINISHED_TASKS} unfinished tasks "
-                "has been reached."
+                "has been reached.",
+                scope="global",
             )
         if unfinished.filter(owner=owner).count() >= settings.MAX_UNFINISHED_TASKS_PER_USER:
             raise TaskLimitExceeded(
                 "The per-user limit of "
                 f"{settings.MAX_UNFINISHED_TASKS_PER_USER} unfinished tasks has been "
-                "reached."
+                "reached.",
+                scope="user",
             )
 
         task = Task.objects.create(
             owner=owner,
+            name=name.strip(),
             task_type=task_type,
             module_version=computation.version,
             parameters=parameters,
@@ -265,16 +275,27 @@ def report_task_event(
                 text=message,
                 progress=progress,
             )
-        if frame is not UNSET and frame_step % task.frame_interval == 0:
+        if frame is not UNSET and (
+            frame_step % task.frame_interval == 0 or progress == 100
+        ):
             frame_query = TaskFrame.objects.filter(task=task, step=frame_step)
             if not frame_query.exists() and task.frames.count() >= settings.MAX_TASK_FRAMES:
-                raise ValueError(
-                    f"task frame limit of {settings.MAX_TASK_FRAMES} has been reached."
-                )
-            frame_query.update_or_create(
-                defaults={"data": frame},
+                # Computation events must not turn a full visualization history
+                # into a failed mathematical computation. Keep the historical
+                # direct-call error for non-progress events, while worker events
+                # simply skip old frames and reserve one slot for the final one.
+                if progress is None:
+                    raise ValueError(
+                        f"task frame limit of {settings.MAX_TASK_FRAMES} has been reached."
+                    )
+                if progress == 100:
+                    TaskFrame.objects.filter(task=task).order_by("-step", "-id").first().delete()
+                else:
+                    return True
+            TaskFrame.objects.update_or_create(
                 task=task,
                 step=frame_step,
+                defaults={"data": frame},
             )
     return True
 
@@ -466,6 +487,7 @@ def resume_task(*, parent: Task, owner: Any, time_limit_seconds: int | None) -> 
 
     return create_task(
         owner=owner,
+        name=parent.name,
         task_type=parent.task_type,
         parameters=parent.parameters,
         time_limit_seconds=time_limit_seconds,

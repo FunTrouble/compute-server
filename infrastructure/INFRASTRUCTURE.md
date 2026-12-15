@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 15.12.2026:** инфраструктура этапов 0–6 проверена в Ubuntu VM; этап 7 использует ту же схему без новых сервисов. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 15.12.2026:** инфраструктура этапов 0–8 проверена в Ubuntu VM; этап 8 использует ту же схему без новых сервисов. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
@@ -14,6 +14,8 @@
 Procrastinate не требует Redis или отдельного queue service. Планировщик этапа 3.1 — переопределённый `JobManager` внутри worker: отдельная команда получает scheduler lock, затем на том же PostgreSQL-соединении в одной reservation-транзакции читаются и резервируются jobs; второй очереди нет. `MAX_OVERTAKES=5` настраивается через `.env` вместе с лимитами 20/5.
 
 Для истории кадров используются `MAX_TASK_FRAMES=1000`, `MAX_TASK_FRAME_BYTES=262144`, `DEFAULT_TASK_FRAME_INTERVAL=1` и `MAX_TASK_FRAME_INTERVAL=1000`. Эти ограничения применяются приложением, не требуют отдельного сервиса и не меняют планировщик.
+
+Email не добавляет сервисов: при пустом `EMAIL_HOST` Django использует locmem backend для локальной демонстрации; при заданном SMTP реквизиты читаются из `.env`. Реальная доставка в локальной проверке не заявляется.
 
 ```bash
 docker compose build --pull=false

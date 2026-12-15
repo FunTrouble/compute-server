@@ -96,12 +96,33 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
+# Pages and forms provide Russian copy explicitly; keep Django's default
+# validation strings stable for existing API/contract tests.
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
+
+PASSWORD_RESET_TIMEOUT = 3600
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "compute-server@localhost")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+if EMAIL_HOST:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+    EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+    EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+    EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true").lower() in {
+        "1", "true", "yes", "on"
+    }
+    EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false").lower() in {
+        "1", "true", "yes", "on"
+    }
+else:
+    # A local demonstration must not try to connect to an undeclared SMTP
+    # server. Tests and the local container can inspect mail.outbox instead.
+    EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 AUTH_USER_MODEL = "accounts.User"

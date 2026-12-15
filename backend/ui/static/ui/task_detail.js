@@ -8,10 +8,15 @@
   let frames = [];
   let selectedFrameIndex = -1;
   let manualFrameSelection = false;
+  let connectionLost = false;
 
   const statusLabels = {
     queued: "В очереди", running: "Выполняется", completed: "Завершена", failed: "Ошибка",
     cancelled: "Отменена", interrupted: "Прервана", timed_out: "Время истекло",
+  };
+  const taskTypeLabels = {
+    square: "Квадрат числа", progress_test: "Тест с прогрессом", factorial: "Факториал",
+    prime_check: "Проверка простоты", sierpinski: "Треугольник Серпинского",
   };
   const pretty = (value) => value === null || value === undefined ? "Нет данных" : JSON.stringify(value, null, 2);
   const dateText = (value) => value ? new Date(value).toLocaleString("ru-RU") : "—";
@@ -45,7 +50,7 @@
     const status = document.getElementById("task-status");
     status.textContent = statusLabels[task.status] || task.status;
     status.className = `status status-${task.status}`;
-    setText("task-type", task.task_type);
+    setText("task-type", taskTypeLabels[task.task_type] || task.task_type);
     setText("overtake-count", task.overtake_count);
     setText("parameters", pretty(task.parameters));
     setText("partial-result", pretty(task.partial_result));
@@ -162,8 +167,13 @@
       updateTask(task);
       renderMessages(messages.messages || []);
       await refreshFrames();
+      if (connectionLost) {
+        document.getElementById("polling-note").textContent = "Соединение восстановлено. Состояние обновлено.";
+        connectionLost = false;
+      }
     } catch (error) {
       document.getElementById("polling-note").textContent = `Ошибка обновления: ${error.message}`;
+      connectionLost = true;
     }
     if (polling) timer = window.setTimeout(refresh, 2000);
   }
@@ -187,7 +197,9 @@
     } catch (error) { box.textContent = error.message; box.hidden = false; }
   }
 
-  document.getElementById("cancel-button")?.addEventListener("click", () => postAction(page.dataset.cancelUrl, {}, () => refresh()));
+  document.getElementById("cancel-button")?.addEventListener("click", () => {
+    if (window.confirm("Отменить ожидающую задачу?")) postAction(page.dataset.cancelUrl, {}, () => refresh());
+  });
   document.getElementById("resume-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const input = document.getElementById("id_time_limit_seconds");

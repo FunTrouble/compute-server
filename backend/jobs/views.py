@@ -4,6 +4,7 @@ import json
 from json import JSONDecodeError
 from typing import Any
 
+from django.http import HttpResponse
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
@@ -47,6 +48,7 @@ def _serialize_task(task: Task) -> dict[str, Any]:
             can_resume = task.status in Task.TERMINAL_STATUSES
     return {
         "id": str(task.id),
+        "name": task.name,
         "task_type": task.task_type,
         "module_version": task.module_version,
         "parameters": task.parameters,
@@ -75,33 +77,43 @@ def _serialize_task(task: Task) -> dict[str, Any]:
 
 def _validate_payload(
     payload: Any,
-) -> tuple[str | None, dict[str, Any] | None, int | None, int | None, str | None]:
+) -> tuple[
+    str | None,
+    dict[str, Any] | None,
+    int | None,
+    int | None,
+    str,
+    str | None,
+]:
     if not isinstance(payload, dict):
-        return None, None, None, None, "JSON body must be an object."
+        return None, None, None, None, "", "JSON body must be an object."
 
     task_type = payload.get("task_type")
     parameters = payload.get("parameters")
     if not isinstance(task_type, str) or not task_type:
-        return None, None, None, None, "task_type must be a non-empty string."
+        return None, None, None, None, "", "task_type must be a non-empty string."
     computation = get_computation(task_type)
     if computation is None:
-        return None, None, None, None, "Unknown task_type."
+        return None, None, None, None, "", "Unknown task_type."
     if not isinstance(parameters, dict):
-        return None, None, None, None, "parameters must be a JSON object."
+        return None, None, None, None, "", "parameters must be a JSON object."
 
     try:
         computation.validate(parameters)
     except ValueError as exc:
-        return None, None, None, None, str(exc)
+        return None, None, None, None, "", str(exc)
     try:
         time_limit_seconds = validate_time_limit(payload.get("time_limit_seconds"))
     except ValueError as exc:
-        return None, None, None, None, str(exc)
+        return None, None, None, None, "", str(exc)
     try:
         frame_interval = validate_frame_interval(payload.get("frame_interval"))
     except ValueError as exc:
-        return None, None, None, None, str(exc)
-    return task_type, parameters, time_limit_seconds, frame_interval, None
+        return None, None, None, None, "", str(exc)
+    name = payload.get("name", "")
+    if not isinstance(name, str) or len(name) > 200:
+        return None, None, None, None, "", "name must be a string of no more than 200 characters."
+    return task_type, parameters, time_limit_seconds, frame_interval, name, None
 
 
 @require_http_methods(["GET", "POST"])
@@ -119,20 +131,21 @@ def task_collection(request):
     except (UnicodeDecodeError, JSONDecodeError):
         return JsonResponse({"error": "Request body must contain valid JSON."}, status=400)
 
-    task_type, parameters, time_limit_seconds, frame_interval, error = _validate_payload(payload)
+    task_type, parameters, time_limit_seconds, frame_interval, name, error = _validate_payload(payload)
     if error:
         return JsonResponse({"error": error}, status=400)
 
     try:
         task = create_task(
             owner=request.user,
+            name=name,
             task_type=task_type,
             parameters=parameters,
             time_limit_seconds=time_limit_seconds,
             frame_interval=frame_interval,
         )
     except TaskLimitExceeded as exc:
-        return JsonResponse({"error": str(exc)}, status=429)
+        return JsonResponse({"error": str(exc), "code": f"{exc.scope}_limit"}, status=429)
     except TaskCreationError as exc:
         return JsonResponse({"error": str(exc)}, status=503)
     return JsonResponse({"id": str(task.id), "status": task.status}, status=201)
@@ -212,6 +225,20 @@ def task_frame_detail(request, task_id, frame_id):
     return JsonResponse(_serialize_frame(saved))
 
 
+@require_http_methods(["GET"])
+def task_result_download(request, task_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    task = Task.objects.filter(owner=request.user, id=task_id).first()
+    if task is None:
+        return JsonResponse({"error": "Task not found."}, status=404)
+    content = json.dumps(task.result, ensure_ascii=False, indent=2, allow_nan=False)
+    response = HttpResponse(content, content_type="application/json; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="task-{task.id}.json"'
+    return response
+
+
 @require_http_methods(["POST"])
 def task_cancel(request, task_id):
     authentication_error = _authentication_required(request)
@@ -258,7 +285,7 @@ def task_resume(request, task_id):
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     except TaskLimitExceeded as exc:
-        return JsonResponse({"error": str(exc)}, status=429)
+        return JsonResponse({"error": str(exc), "code": f"{exc.scope}_limit"}, status=429)
     except TaskCreationError as exc:
         return JsonResponse({"error": str(exc)}, status=503)
     return JsonResponse(

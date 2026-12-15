@@ -4,18 +4,16 @@
 {% block title %}Задача {{ task.id }} — Вычислительный сервер{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <div><p class="eyebrow">Задача</p><h1><code>{{ task.id }}</code></h1></div>
+  <div><p class="eyebrow">Задача</p><h1>{% if task.name %}{{ task.name }}{% else %}Без названия{% endif %}</h1><p class="muted task-id"><code>{{ task.id }}</code></p></div>
   <a href="{% url 'task-list' %}">← К списку задач</a>
 </div>
 <div id="task-page" data-task-id="{{ task.id }}" data-detail-url="{% url 'task-detail' task_id=task.id %}" data-messages-url="{% url 'task-messages' task_id=task.id %}" data-frames-url="{% url 'task-frames' task_id=task.id %}" data-cancel-url="{% url 'task-cancel' task_id=task.id %}" data-resume-url="{% url 'task-resume' task_id=task.id %}" data-terminal-statuses="completed,failed,cancelled,interrupted,timed_out">
   <section class="card task-summary">
     <div class="summary-grid">
-      <div><span class="label">Тип</span><strong id="task-type">{{ task.task_type }}</strong></div>
+      <div><span class="label">Вычислитель</span><strong id="task-type">{{ task.task_type|task_type_ru }}</strong></div>
       <div><span class="label">Статус</span><strong id="task-status">{{ task.status|status_ru }}</strong></div>
       <div><span class="label">Версия</span><strong>{{ task.module_version }}</strong></div>
-      <div><span class="label">Обгонов в очереди</span><strong id="overtake-count">{{ task.overtake_count }}</strong></div>
     </div>
-    <div class="detail-block"><span class="label">Параметры</span><pre id="parameters">{{ task.parameters|json_pretty }}</pre></div>
     <div id="task-error" class="error-list" role="alert" {% if not task.error %}hidden{% endif %}>{{ task.error }}</div>
   </section>
 
@@ -34,6 +32,7 @@
 
   <section class="card action-card">
     {% csrf_token %}
+    <div class="action-row"><a class="button" href="{% url 'task-create' %}?repeat={{ task.id }}">↻ Повторить расчёт</a><a class="button" href="{% url 'task-result-download' task_id=task.id %}">↓ Скачать JSON</a></div>
     <div id="cancel-block" {% if task.status != 'queued' %}hidden{% endif %}>
       <h2>Управление очередью</h2>
       <p class="muted">Ожидающую задачу можно отменить. Уже выполняющееся вычисление принудительно не останавливается.</p>
@@ -50,11 +49,13 @@
     <div id="action-error" class="error-list" role="alert" hidden></div>
   </section>
 
+  <details class="card technical-details"><summary>Технические сведения</summary><div class="detail-block"><span class="label">Параметры</span><pre id="parameters">{{ task.parameters|json_pretty }}</pre></div><div class="technical-grid"><div><span class="label">UUID</span><code>{{ task.id }}</code></div><div><span class="label">Версия модуля</span><span>{{ task.module_version }}</span></div><div><span class="label">Интервал кадров</span><span>{{ task.frame_interval }}</span></div><div><span class="label">Обгонов в очереди</span><span id="overtake-count">{{ task.overtake_count }}</span></div></div></details>
+
   <div class="two-columns">
     <section class="card"><h2>Промежуточный результат</h2><pre id="partial-result">{% if task.partial_result is not None %}{{ task.partial_result|json_pretty }}{% else %}Нет данных{% endif %}</pre></section>
     <section class="card"><h2>Конечный результат</h2><pre id="result">{% if task.result is not None %}{{ task.result|json_pretty }}{% else %}Нет данных{% endif %}</pre></section>
   </div>
-  <section class="card"><h2>Checkpoint</h2><p id="checkpoint-time" class="muted">{% if task.checkpoint_updated_at %}Последнее сохранение: {{ task.checkpoint_updated_at|date:"d.m.Y H:i:s" }} UTC{% else %}Checkpoint ещё не сохранён.{% endif %}</p><pre id="checkpoint">{% if task.checkpoint is not None %}{{ task.checkpoint|json_pretty }}{% else %}Нет данных{% endif %}</pre></section>
+  <details class="card"><summary>Техническая история checkpoint</summary><p id="checkpoint-time" class="muted">{% if task.checkpoint_updated_at %}Последнее сохранение: {{ task.checkpoint_updated_at|date:"d.m.Y H:i:s" }} UTC{% else %}Checkpoint ещё не сохранён.{% endif %}</p><pre id="checkpoint">{% if task.checkpoint is not None %}{{ task.checkpoint|json_pretty }}{% else %}Нет данных{% endif %}</pre></details>
   {% if task.task_type == "sierpinski" %}
   <section class="card" id="frames-card">
     <h2>Эволюция треугольника Серпинского</h2>

@@ -1,6 +1,6 @@
 # Модуль `computations`: реестр и dispatcher
 
-**Состояние на 15.12.2026:** `square` и `progress_test` сохранены для обратной совместимости; этап 7 добавляет демонстрационные `factorial`, `prime_check`, `sierpinski`, TaskFrame reporter и Canvas-контракт.
+**Состояние на 15.12.2026:** этапы 7–8 проверены; `square` и `progress_test` сохранены для обратной совместимости, доступны `factorial`, `prime_check`, `sierpinski`, TaskFrame reporter и Canvas-контракт.
 
 ## Ответственность
 
@@ -30,7 +30,7 @@ reporter.report(
 
 `progress`/`message` можно передавать без state. Каждый успешный event атомарно заменяет `partial_result` и `checkpoint` Task; `checkpoint_updated_at` обновляется при checkpoint. Reporter возвращает `False`, если Task уже terminal (или была подтверждённо прервана); вычислитель не должен считать такое событие успешным. Worker отдельно сохраняет историю `TaskMessage`.
 
-`frame` — отдельное JSON-состояние для истории `TaskFrame`; `frame_step` — номер алгоритмического шага. Reporter применяет `Task.frame_interval`, лимит `MAX_TASK_FRAMES` и лимит UTF-8 JSON `MAX_TASK_FRAME_BYTES`. В bounded child кадр проходит через pipe как сериализованное событие, затем сохраняется родительским reporter.
+`frame` — отдельное JSON-состояние для истории `TaskFrame`; `frame_step` — номер алгоритмического шага. Reporter применяет `Task.frame_interval`, лимит `MAX_TASK_FRAMES` и лимит UTF-8 JSON `MAX_TASK_FRAME_BYTES`; event с `progress=100` сохраняет итоговый кадр даже при некратном интервале. Заполнение лимита пропускает обычные новые кадры и не прерывает вычислитель, резервируя место для финального кадра в пределах существующего лимита. В bounded child кадр проходит через pipe как сериализованное событие, затем сохраняется родительским reporter.
 
 Checkpoint — собственный формат зарегистрированного модуля, а не универсальный снимок Python-процесса. Resume допустим только после проверки версии, структуры и значений модулем. Один процент прогресса сам по себе не является восстановимым состоянием.
 

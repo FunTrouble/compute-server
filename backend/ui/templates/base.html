@@ -5,6 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Вычислительный сервер{% endblock %}</title>
+  <meta name="description" content="Очередь научных вычислений и история результатов">
+  <link rel="icon" href="{% static 'ui/favicon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'ui/styles.css' %}">
 </head>
 <body>
@@ -15,6 +17,7 @@
         {% if request.user.is_authenticated and request.user.is_active %}
           <a href="{% url 'task-list' %}">Мои задачи</a>
           <a href="{% url 'task-create' %}">Новая задача</a>
+          <a href="{% url 'password-change' %}">Аккаунт: <strong>{{ request.user.username }}</strong></a>
           <form class="inline-form" method="post" action="{% url 'logout' %}">
             {% csrf_token %}
             <button class="link-button" type="submit">Выйти</button>
@@ -35,5 +38,6 @@
     {% block content %}{% endblock %}
   </main>
   {% block scripts %}{% endblock %}
+  <script src="{% static 'ui/auth.js' %}"></script>
 </body>
 </html>

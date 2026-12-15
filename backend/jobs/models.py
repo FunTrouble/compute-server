@@ -51,6 +51,7 @@ class Task(models.Model):
         on_delete=models.CASCADE,
         related_name="tasks",
     )
+    name = models.CharField(max_length=200, blank=True, default="")
     task_type = models.CharField(max_length=100)
     module_version = models.CharField(max_length=50)
     parameters = models.JSONField()

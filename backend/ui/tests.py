@@ -80,6 +80,8 @@ class BrowserPagesTests(TestCase):
         self.assertContains(response, "prime_check")
         self.assertContains(response, "sierpinski")
         self.assertContains(response, "Сохранять каждый N-й кадр")
+        self.assertContains(response, "Выберите вычислительный модуль")
+        self.assertContains(response, "Треугольник Серпинского")
 
     def test_sierpinski_create_page_keeps_visualization_hooks(self):
         self.client.force_login(self.user)
@@ -145,4 +147,33 @@ class BrowserPagesTests(TestCase):
         self.client.force_login(self.user)
         response = self.client.get(reverse("task-page", kwargs={"task_id": task.id}))
         self.assertEqual(response.status_code, 404)
+
+    def test_task_name_search_and_exact_result_download(self):
+        self.client.force_login(self.user)
+        task = Task.objects.create(
+            owner=self.user,
+            name="Большое число",
+            task_type="factorial",
+            module_version="1.0",
+            parameters={"n": 1000, "step_duration_ms": 0},
+            status=Task.Status.COMPLETED,
+            result={"factorial": "15511210043330985984000000"},
+        )
+        listing = self.client.get(reverse("task-list") + "?q=Большое")
+        self.assertContains(listing, "Большое число")
+        download = self.client.get(reverse("task-result-download", kwargs={"task_id": task.id}))
+        self.assertEqual(download.status_code, 200)
+        self.assertIn(b'"15511210043330985984000000"', download.content)
+        self.assertIn("attachment", download["Content-Disposition"])
+        other = User.objects.create_user(username="download-other", password="safe-password-123")
+        self.client.force_login(other)
+        self.assertEqual(
+            self.client.get(reverse("task-result-download", kwargs={"task_id": task.id})).status_code,
+            404,
+        )
+        self.client.logout()
+        self.assertEqual(
+            self.client.get(reverse("task-result-download", kwargs={"task_id": task.id})).status_code,
+            401,
+        )
 

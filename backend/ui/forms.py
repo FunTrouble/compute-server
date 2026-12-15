@@ -2,6 +2,13 @@ from django import forms
 
 
 class TaskCreateForm(forms.Form):
+    name = forms.CharField(
+        label="Название задачи",
+        required=False,
+        max_length=200,
+        help_text="Необязательно, например «Проверка сетки».",
+        widget=forms.TextInput(attrs={"placeholder": "Например, тестовый расчёт"}),
+    )
     task_type = forms.ChoiceField(
         label="Вычислитель",
         choices=(
@@ -86,7 +93,7 @@ class TaskCreateForm(forms.Form):
         min_value=1,
         max_value=1000,
         initial=1,
-        help_text="Кадры сохраняются в истории независимо от partial_result и checkpoint.",
+        help_text="Применяется к визуализируемому вычислителю; итоговый кадр сохраняется всегда.",
     )
     time_limit_seconds = forms.IntegerField(
         label="Временной бюджет, секунд",
