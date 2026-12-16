@@ -1,6 +1,6 @@
 # Инфраструктура: VirtualBox, SSH, Docker, PostgreSQL и workers
 
-**Состояние на 15.12.2026:** автоматизированная часть этапа 9 проверена в Ubuntu VM; новых сервисов и изменений схемы нет. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
+**Состояние на 16.12.2026:** автоматизированная часть этапа 9 проверена в Ubuntu VM; новых сервисов и изменений схемы нет. Docker Engine 29.10.1 и Compose v5.8.1 доступны; `db` healthy, `web` и два workers запускаются. Используются VirtualBox `U_bunt`, Ubuntu 24.04.3 LTS, 2 vCPU, около 4 ГБ RAM, Python 3.12.16, Django 5.2.19, PostgreSQL 17.12, Procrastinate 3.12.0 и psycopg 3.3.9.
 
 ## Compose
 
@@ -8,7 +8,7 @@
 |---|---|
 | `db` | PostgreSQL и таблицы приложения/Procrastinate; постоянный `postgres_data`, порт наружу не публикуется |
 | `migrate` | одноразовые Django/Procrastinate migrations после healthcheck |
-| `web` | локальный Django API/health; `127.0.0.1:8000` |
+| `web` | локальный Django API/health и staticfiles через `runserver --insecure`; `127.0.0.1:8000` |
 | `worker` | Procrastinate worker `default`, `concurrency=1`; можно масштабировать до 2 |
 
 Procrastinate не требует Redis или отдельного queue service. Планировщик этапа 3.1 — переопределённый `JobManager` внутри worker: отдельная команда получает scheduler lock, затем на том же PostgreSQL-соединении в одной reservation-транзакции читаются и резервируются jobs; второй очереди нет. `MAX_OVERTAKES=5` настраивается через `.env` вместе с лимитами 20/5.
@@ -23,6 +23,8 @@ docker compose up -d --scale worker=2
 docker compose ps
 curl --fail http://127.0.0.1:8000/health/
 ```
+
+`web` использует `runserver --insecure`, потому что локальный MVP работает с `DEBUG=False`, но должен отдавать CSS, JavaScript и favicon для ручной демонстрации. Это не меняет сетевой bind и не является production-конфигурацией.
 
 Не удалять `postgres_data`: volume сохраняет Task, checkpoints, TaskFrame и queue history пользователей приложения, но сам backup не заменяет.
 
@@ -93,5 +95,6 @@ docker compose run --rm web python backend/manage.py recover_stalled_tasks \
 - [x] `manage.py check --deploy` и полный набор тестов выполнены. Deploy выдал четыре ожидаемых предупреждения для локального HTTP MVP: HSTS, SSL redirect, secure session cookie и secure CSRF cookie.
 - [x] После штатного `docker compose restart db web worker` `/health/` снова вернул `200 ok`, `db` стал healthy, два worker остались запущены; агрегаты данных до/после совпали: `users=9`, `tasks=29`, `messages=105`, `frames=0`, `queue_jobs=44`, активных задач `0`.
 - [x] Повторный fault-injection и backup/restore этапа 6 не выполнялись: соответствующие механизмы в этапе 9 не изменялись.
+- [x] При `DEBUG=False` после запуска `runserver --insecure` CSS, все JavaScript-файлы UI и favicon доступны через HTTP с `200` и корректными `Content-Type`.
 
 **Связи:** [общая архитектура](../ARCHITECTURE.md) · [jobs](../backend/jobs/JOBS.md) · [computations](../backend/computations/COMPUTATIONS.md).

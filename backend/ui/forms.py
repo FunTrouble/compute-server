@@ -1,5 +1,7 @@
 from django import forms
 
+from computations.registry import SIERPINSKI_MAX_DEPTH
+
 
 class TaskCreateForm(forms.Form):
     name = forms.CharField(
@@ -52,13 +54,6 @@ class TaskCreateForm(forms.Form):
         max_value=1000,
         widget=forms.NumberInput(attrs={"data-field": "factorial"}),
     )
-    factorial_step_duration_ms = forms.IntegerField(
-        label="Пауза шага, мс",
-        required=False,
-        min_value=0,
-        max_value=10000,
-        widget=forms.NumberInput(attrs={"data-field": "factorial"}),
-    )
     prime_number = forms.IntegerField(
         label="Проверяемое число",
         required=False,
@@ -66,25 +61,11 @@ class TaskCreateForm(forms.Form):
         max_value=10**12,
         widget=forms.NumberInput(attrs={"data-field": "prime_check"}),
     )
-    prime_step_duration_ms = forms.IntegerField(
-        label="Пауза шага, мс",
-        required=False,
-        min_value=0,
-        max_value=10000,
-        widget=forms.NumberInput(attrs={"data-field": "prime_check"}),
-    )
     sierpinski_depth = forms.IntegerField(
         label="Глубина",
         required=False,
         min_value=0,
-        max_value=10,
-        widget=forms.NumberInput(attrs={"data-field": "sierpinski"}),
-    )
-    sierpinski_step_duration_ms = forms.IntegerField(
-        label="Пауза уровня, мс",
-        required=False,
-        min_value=0,
-        max_value=10000,
+        max_value=SIERPINSKI_MAX_DEPTH,
         widget=forms.NumberInput(attrs={"data-field": "sierpinski"}),
     )
     frame_interval = forms.IntegerField(
@@ -114,5 +95,5 @@ class ResumeForm(forms.Form):
         widget=forms.NumberInput(
             attrs={"min": "1", "placeholder": "Без ограничения"}
         ),
-        help_text="Checkpoint и параметры берутся с сервера и не редактируются.",
+        help_text="Сохранённое состояние и параметры берутся с сервера и не редактируются.",
     )

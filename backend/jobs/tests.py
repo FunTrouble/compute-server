@@ -99,12 +99,20 @@ class DemonstrationComputationTests(TestCase):
         invalid = {
             "factorial": {"n": -1, "step_duration_ms": 0},
             "prime_check": {"number": -1, "step_duration_ms": 0},
-            "sierpinski": {"depth": 11, "step_duration_ms": 0},
+            "sierpinski": {"depth": 21, "step_duration_ms": 0},
         }
         for task_type, parameters in invalid.items():
             with self.subTest(task_type=task_type):
                 with self.assertRaises(ValueError):
                     get_computation(task_type).validate(parameters)
+
+    def test_sierpinski_accepts_depth_twenty(self):
+        from computations.registry import get_computation
+
+        computation = get_computation("sierpinski")
+        computation.validate({"depth": 20, "step_duration_ms": 0})
+        result = computation.run({"depth": 20, "step_duration_ms": 0}, _CaptureReporter(), None)
+        self.assertEqual(result["triangle_count"], 3**20)
 
 
 class TaskFrameTests(TransactionTestCase):
@@ -126,6 +134,35 @@ class TaskFrameTests(TransactionTestCase):
         self.assertEqual(list(task.frames.values_list("step", flat=True)), [2, 4, 5])
         self.assertEqual(task.partial_result["current"], "120")
         self.assertEqual(task.checkpoint["step"], 5)
+
+    def test_sierpinski_frames_include_both_slider_endpoints_and_api_order(self):
+        cases = ((4, 1, [0, 1, 2, 3, 4]), (5, 2, [0, 2, 4, 5]))
+        self.client.force_login(self.owner)
+        for depth, interval, expected_steps in cases:
+            with self.subTest(depth=depth, interval=interval):
+                task = create_task(
+                    owner=self.owner,
+                    task_type="sierpinski",
+                    parameters={"depth": depth, "step_duration_ms": 0},
+                    frame_interval=interval,
+                )
+                dispatch_task(str(task.id))
+                task.refresh_from_db()
+                steps = list(task.frames.values_list("step", flat=True))
+                self.assertEqual(steps, expected_steps)
+                response = self.client.get(
+                    reverse("task-frames", kwargs={"task_id": task.id})
+                )
+                self.assertEqual(response.status_code, 200)
+                payload = response.json()
+                self.assertEqual(payload["count"], len(expected_steps))
+                self.assertEqual(
+                    [frame["step"] for frame in payload["frames"]], expected_steps
+                )
+                self.assertEqual(
+                    [frame["data"]["level"] for frame in payload["frames"]],
+                    expected_steps,
+                )
 
     def test_timeout_keeps_child_frame_and_resume_completes_factorial(self):
         task = create_task(
@@ -984,6 +1021,94 @@ class Stage31ApiAndStateTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 409)
+
+    def test_completed_task_with_saved_state_cannot_be_resumed(self):
+        task = create_task(
+            owner=self.owner,
+            task_type="progress_test",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+        )
+        dispatch_task(str(task.id))
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.COMPLETED)
+        response = self.client.post(
+            reverse("task-resume", kwargs={"task_id": task.id}),
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_delete_requires_owner_terminal_status_and_csrf_and_cascades(self):
+        task = Task.objects.create(
+            owner=self.owner,
+            task_type="square",
+            module_version="1.0",
+            parameters={"value": 4},
+            status=Task.Status.COMPLETED,
+            progress=100,
+            result={"value": 4, "square": 16},
+        )
+        frame = TaskFrame.objects.create(task=task, step=0, data={"value": 4})
+        message = TaskMessage.objects.create(task=task, text="done", progress=100)
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.owner)
+        response = csrf_client.post(reverse("task-delete", kwargs={"task_id": task.id}))
+        self.assertEqual(response.status_code, 403)
+
+        self.client.force_login(self.other)
+        response = self.client.post(reverse("task-delete", kwargs={"task_id": task.id}))
+        self.assertEqual(response.status_code, 404)
+
+        self.client.force_login(self.owner)
+        response = self.client.post(reverse("task-delete", kwargs={"task_id": task.id}))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Task.objects.filter(id=task.id).exists())
+        self.assertFalse(TaskFrame.objects.filter(id=frame.id).exists())
+        self.assertFalse(TaskMessage.objects.filter(id=message.id).exists())
+
+        active = Task.objects.create(
+            owner=self.owner,
+            task_type="square",
+            module_version="1.0",
+            parameters={"value": 5},
+            status=Task.Status.RUNNING,
+        )
+        response = self.client.post(reverse("task-delete", kwargs={"task_id": active.id}))
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(Task.objects.filter(id=active.id).exists())
+
+    def test_delete_preserves_parent_when_continuation_exists(self):
+        parent = Task.objects.create(
+            owner=self.owner,
+            task_type="progress_test",
+            module_version="1.0",
+            parameters={"steps": 2, "step_duration_ms": 0, "fail_at": None},
+            status=Task.Status.TIMED_OUT,
+            checkpoint={"version": "1.0", "step": 1},
+        )
+        child = Task.objects.create(
+            owner=self.owner,
+            task_type=parent.task_type,
+            module_version=parent.module_version,
+            parameters=parent.parameters,
+            status=Task.Status.COMPLETED,
+            parent_task=parent,
+            result={"steps": 2, "completed": True},
+        )
+        response = self.client.post(reverse("task-delete", kwargs={"task_id": parent.id}))
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(Task.objects.filter(id=parent.id).exists())
+        self.assertIn("продолженные вычисления", response.json()["error"])
+
+        self.assertEqual(
+            self.client.post(reverse("task-delete", kwargs={"task_id": child.id})).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post(reverse("task-delete", kwargs={"task_id": parent.id})).status_code,
+            200,
+        )
 
 
 class SchedulerReservationTests(TransactionTestCase):

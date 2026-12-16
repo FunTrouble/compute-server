@@ -5,7 +5,7 @@
   <p class="eyebrow">Вычислительный сервер</p>
   <h1>Регистрация</h1>
   <p class="muted">Создайте аккаунт для запуска вычислений и просмотра их истории.</p>
-  <form method="post" novalidate>
+  <form method="post" novalidate data-loading-submit data-loading-label="Создание аккаунта…">
     {% csrf_token %}
     {% for field in form %}
       <div class="field{% if field.errors %} field-invalid{% endif %}">

@@ -32,7 +32,7 @@ services:
       dockerfile: Dockerfile
     env_file:
       - .env
-    command: ["python", "backend/manage.py", "runserver", "0.0.0.0:8000"]
+    command: ["python", "backend/manage.py", "runserver", "--insecure", "0.0.0.0:8000"]
     depends_on:
       migrate:
         condition: service_completed_successfully

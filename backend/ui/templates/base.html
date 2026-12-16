@@ -18,7 +18,7 @@
           <a href="{% url 'task-list' %}">Мои задачи</a>
           <a href="{% url 'task-create' %}">Новая задача</a>
           <a href="{% url 'password-change' %}">Аккаунт: <strong>{{ request.user.username }}</strong></a>
-          <form class="inline-form" method="post" action="{% url 'logout' %}">
+          <form class="inline-form" method="post" action="{% url 'logout' %}" data-loading-submit data-loading-label="Выход…">
             {% csrf_token %}
             <button class="link-button" type="submit">Выйти</button>
           </form>
@@ -35,8 +35,10 @@
         {% for message in messages %}<div class="flash">{{ message }}</div>{% endfor %}
       </div>
     {% endif %}
+    {% include "includes/loading_indicator.html" %}
     {% block content %}{% endblock %}
   </main>
+  <script src="{% static 'ui/loading.js' %}"></script>
   {% block scripts %}{% endblock %}
   <script src="{% static 'ui/auth.js' %}"></script>
 </body>

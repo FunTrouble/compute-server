@@ -5,6 +5,7 @@ from typing import Any
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from computations.registry import get_computation
@@ -32,10 +33,37 @@ class TaskResumeError(Exception):
     """A task cannot be resumed from its saved computation state."""
 
 
+class TaskDeletionError(Exception):
+    """A task cannot be deleted under the lifecycle or ownership contract."""
+
+
 UNFINISHED_STATUSES = (Task.Status.QUEUED, Task.Status.RUNNING)
 
 
 UNSET = object()
+
+
+def resume_unavailable_reason(task: Task) -> str | None:
+    """Return a user-facing reason when a terminal task cannot be resumed."""
+
+    if task.status not in Task.RESUMABLE_STATUSES:
+        return None
+    computation = get_computation(task.task_type)
+    if computation is None:
+        return "Продолжение недоступно: вычислитель больше не зарегистрирован."
+    if not computation.supports_resume:
+        return "Продолжение недоступно: этот вычислитель не сохраняет состояния для продолжения."
+    if task.module_version != computation.version:
+        return "Продолжение недоступно: версия вычислителя изменилась."
+    if task.checkpoint is None:
+        return "Продолжение недоступно: совместимого сохранённого состояния нет."
+    if computation.validate_checkpoint is None:
+        return "Продолжение недоступно: вычислитель не умеет проверять сохранённое состояние."
+    try:
+        computation.validate_checkpoint(task.parameters, task.checkpoint)
+    except ValueError:
+        return "Продолжение недоступно: сохранённое состояние больше не совместимо с параметрами."
+    return None
 
 
 def validate_time_limit(value: Any) -> int | None:
@@ -466,17 +494,12 @@ def resume_task(*, parent: Task, owner: Any, time_limit_seconds: int | None) -> 
 
     if parent.owner_id != owner.id:
         raise TaskResumeError("Task not found.")
-    if parent.status not in Task.TERMINAL_STATUSES:
-        raise TaskResumeError("Only a terminal task can be resumed.")
+    if parent.status not in Task.RESUMABLE_STATUSES:
+        raise TaskResumeError("Only an unfinished task can be resumed.")
     computation = get_computation(parent.task_type)
-    if (
-        computation is None
-        or not computation.supports_resume
-        or parent.module_version != computation.version
-        or parent.checkpoint is None
-        or computation.validate_checkpoint is None
-    ):
-        raise TaskResumeError("This task has no compatible resumable checkpoint.")
+    resume_error = resume_unavailable_reason(parent)
+    if resume_error:
+        raise TaskResumeError(resume_error)
     try:
         computation.validate_checkpoint(parent.parameters, parent.checkpoint)
         time_limit_seconds = validate_time_limit(time_limit_seconds)
@@ -497,3 +520,32 @@ def resume_task(*, parent: Task, owner: Any, time_limit_seconds: int | None) -> 
         checkpoint_updated_at=parent.checkpoint_updated_at or timezone.now(),
         frame_interval=parent.frame_interval,
     )
+
+
+def delete_task(*, task_id: str, owner: Any) -> None:
+    """Delete an owned terminal task while preserving parent_task protection."""
+
+    with transaction.atomic():
+        task = (
+            Task.objects.select_for_update()
+            .filter(id=task_id, owner=owner)
+            .first()
+        )
+        if task is None:
+            raise TaskDeletionError("Task not found.")
+        if task.status not in Task.TERMINAL_STATUSES:
+            raise TaskDeletionError(
+                "Удалять можно только задачу, которая уже завершена, прервана, отменена или превысила лимит времени."
+            )
+        if task.resumed_tasks.exists():
+            raise TaskDeletionError(
+                "Исходную задачу нельзя удалить: у неё есть продолженные вычисления. "
+                "Сначала удалите продолжения."
+            )
+        try:
+            task.delete()
+        except ProtectedError as exc:
+            raise TaskDeletionError(
+                "Исходную задачу нельзя удалить: у неё есть продолженные вычисления. "
+                "Сначала удалите продолжения."
+            ) from exc

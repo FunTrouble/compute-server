@@ -30,6 +30,7 @@ urlpatterns = [
     path("tasks/", ui_views.task_list, name="task-list"),
     path("tasks/new/", ui_views.task_create, name="task-create"),
     path("tasks/<uuid:task_id>/", ui_views.task_page, name="task-page"),
+    path("tasks/<uuid:task_id>/delete/", ui_views.task_delete_page, name="task-delete-page"),
     path("api/tasks/", job_views.task_collection, name="task-collection"),
     path("api/tasks/<uuid:task_id>/", job_views.task_detail, name="task-detail"),
     path(
@@ -61,5 +62,10 @@ urlpatterns = [
         "api/tasks/<uuid:task_id>/resume/",
         job_views.task_resume,
         name="task-resume",
+    ),
+    path(
+        "api/tasks/<uuid:task_id>/delete/",
+        job_views.task_delete,
+        name="task-delete",
     ),
 ]

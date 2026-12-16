@@ -29,6 +29,9 @@ Validator = Callable[[dict[str, Any]], None]
 CheckpointValidator = Callable[[dict[str, Any], Any], None]
 
 
+SIERPINSKI_MAX_DEPTH = 20
+
+
 @dataclass(frozen=True)
 class Computation:
     version: str
@@ -288,8 +291,15 @@ def _validate_sierpinski(parameters: dict[str, Any]) -> None:
     if set(parameters) != expected:
         raise ValueError("parameters must contain depth and step_duration_ms fields.")
     depth = parameters["depth"]
-    if isinstance(depth, bool) or not isinstance(depth, int) or not 0 <= depth <= 10:
-        raise ValueError("parameters.depth must be an integer from 0 to 10.")
+    if (
+        isinstance(depth, bool)
+        or not isinstance(depth, int)
+        or not 0 <= depth <= SIERPINSKI_MAX_DEPTH
+    ):
+        raise ValueError(
+            "parameters.depth must be an integer from 0 to "
+            f"{SIERPINSKI_MAX_DEPTH}."
+        )
     _validate_step_duration(parameters)
 
 

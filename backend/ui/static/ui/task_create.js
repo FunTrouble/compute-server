@@ -50,11 +50,16 @@
     if (code === "user_limit") return "Проявите немного терпения. Одновременно можно иметь не более пяти незавершённых задач. Дождитесь завершения одной из них или отмените задачу, ожидающую в очереди";
     if (code === "global_limit" || /global limit/i.test(message)) return "Очередь вычислений заполнена. Попробуйте повторить позже.";
     if (status === 429) return "Очередь временно недоступна из-за лимита. Попробуйте повторить позже.";
-    const translations = [["Unknown task_type", "Выберите вычислительный модуль."], ["parameters.value", "Укажите целое число."], ["parameters.steps", "Количество шагов должно быть от 1 до 100."], ["parameters.n", "n должно быть от 0 до 1000."], ["parameters.number", "Число должно быть от 0 до 1 000 000 000 000."], ["parameters.depth", "Глубина должна быть от 0 до 10."], ["step_duration_ms", "Пауза шага должна быть от 0 до 10 000 мс."], ["time_limit_seconds", "Временной бюджет должен быть положительным целым числом."], ["frame_interval", "Интервал кадров должен быть положительным числом."], ["name must", "Название задачи должно быть не длиннее 200 символов."]];
+    const translations = [["Unknown task_type", "Выберите вычислительный модуль."], ["parameters.value", "Укажите целое число."], ["parameters.steps", "Количество шагов должно быть от 1 до 100."], ["parameters.n", "n должно быть от 0 до 1000."], ["parameters.number", "Число должно быть от 0 до 1 000 000 000 000."], ["parameters.depth", "Глубина должна быть от 0 до 20."], ["step_duration_ms", "Пауза шага должна быть от 0 до 10 000 мс."], ["time_limit_seconds", "Временной бюджет должен быть положительным целым числом."], ["frame_interval", "Интервал кадров должен быть положительным числом."], ["name must", "Название задачи должно быть не длиннее 200 символов."]];
     const match = translations.find(([needle]) => message.includes(needle));
     return match ? match[1] : "Не удалось поставить задачу в очередь. Проверьте поля и попробуйте ещё раз.";
   }
-  function setBusy(busy) { submitButton.disabled = busy; submitButton.textContent = busy ? "Отправка…" : "Поставить в очередь"; }
+  function setBusy(busy) {
+    submitButton.disabled = busy;
+    submitButton.textContent = busy ? "Отправка…" : "Поставить в очередь";
+    if (busy) window.AppLoading?.show("Постановка задачи в очередь…");
+    else window.AppLoading?.hide();
+  }
 
   document.querySelectorAll(".module-card").forEach((card) => card.addEventListener("click", () => selectModule(card.dataset.module)));
   document.getElementById("back-to-modules")?.addEventListener("click", backToModules);
@@ -67,9 +72,9 @@
     const type = typeField.value;
     const parameters = type === "square" ? { value: numberOrNull("id_square_value") } :
       type === "progress_test" ? { steps: numberOrNull("id_steps"), step_duration_ms: durationOrZero("id_step_duration_ms"), fail_at: numberOrNull("id_fail_at") } :
-      type === "factorial" ? { n: numberOrNull("id_factorial_n"), step_duration_ms: durationOrZero("id_factorial_step_duration_ms") } :
-      type === "prime_check" ? { number: numberOrNull("id_prime_number"), step_duration_ms: durationOrZero("id_prime_step_duration_ms") } :
-      { depth: numberOrNull("id_sierpinski_depth"), step_duration_ms: durationOrZero("id_sierpinski_step_duration_ms") };
+      type === "factorial" ? { n: numberOrNull("id_factorial_n"), step_duration_ms: 0 } :
+      type === "prime_check" ? { number: numberOrNull("id_prime_number"), step_duration_ms: 0 } :
+      { depth: numberOrNull("id_sierpinski_depth"), step_duration_ms: 0 };
     const payload = { name: document.getElementById("id_name").value.trim(), task_type: type, parameters, time_limit_seconds: numberOrNull("id_time_limit_seconds"), frame_interval: type === "sierpinski" ? numberOrNull("id_frame_interval") : null };
     const csrf = form.querySelector("[name=csrfmiddlewaretoken]").value;
     try {

@@ -1,0 +1,13 @@
+{% load static %}
+<div
+  id="page-loader"
+  class="loading-indicator"
+  data-loading-indicator
+  hidden
+  role="status"
+  aria-live="polite"
+  aria-label="Загрузка"
+>
+  <img src="{% static 'ui/tetrahedron-loader.svg' %}" width="180" height="93" alt="">
+  <span data-loading-label>Загрузка…</span>
+</div>

@@ -8,12 +8,14 @@ from django.contrib.auth.views import redirect_to_login
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from computations.registry import get_computation
 from jobs.models import Task
 from jobs.services import (
     TaskCreationError,
+    TaskDeletionError,
     TaskLimitExceeded,
     create_task,
+    delete_task,
+    resume_unavailable_reason,
     validate_time_limit,
 )
 
@@ -35,20 +37,7 @@ def active_login_required(view):
 
 
 def _can_resume(task: Task) -> bool:
-    computation = get_computation(task.task_type)
-    if (
-        computation is None
-        or not computation.supports_resume
-        or task.module_version != computation.version
-        or task.checkpoint is None
-        or computation.validate_checkpoint is None
-    ):
-        return False
-    try:
-        computation.validate_checkpoint(task.parameters, task.checkpoint)
-    except ValueError:
-        return False
-    return True
+    return resume_unavailable_reason(task) is None
 
 
 def _task_payload(form: TaskCreateForm) -> dict:
@@ -67,17 +56,17 @@ def _task_payload(form: TaskCreateForm) -> dict:
     elif task_type == "factorial":
         parameters = {
             "n": form.cleaned_data["factorial_n"],
-            "step_duration_ms": duration_or_zero(form.cleaned_data["factorial_step_duration_ms"]),
+            "step_duration_ms": 0,
         }
     elif task_type == "prime_check":
         parameters = {
             "number": form.cleaned_data["prime_number"],
-            "step_duration_ms": duration_or_zero(form.cleaned_data["prime_step_duration_ms"]),
+            "step_duration_ms": 0,
         }
     else:
         parameters = {
             "depth": form.cleaned_data["sierpinski_depth"],
-            "step_duration_ms": duration_or_zero(form.cleaned_data["sierpinski_step_duration_ms"]),
+            "step_duration_ms": 0,
         }
     return {
         "name": form.cleaned_data["name"].strip(),
@@ -149,6 +138,7 @@ def task_list(request: HttpRequest) -> HttpResponse:
             "active_count": active_count,
             "active_limit": settings.MAX_UNFINISHED_TASKS_PER_USER,
             "summary": summary,
+            "terminal_statuses": Task.TERMINAL_STATUSES,
         },
     )
 
@@ -172,9 +162,9 @@ def task_create(request: HttpRequest) -> HttpResponse:
                 field_name = {
                     "square": {"value": "square_value"},
                     "progress_test": {"steps": "steps", "step_duration_ms": "step_duration_ms", "fail_at": "fail_at"},
-                    "factorial": {"n": "factorial_n", "step_duration_ms": "factorial_step_duration_ms"},
-                    "prime_check": {"number": "prime_number", "step_duration_ms": "prime_step_duration_ms"},
-                    "sierpinski": {"depth": "sierpinski_depth", "step_duration_ms": "sierpinski_step_duration_ms"},
+                    "factorial": {"n": "factorial_n"},
+                    "prime_check": {"number": "prime_number"},
+                    "sierpinski": {"depth": "sierpinski_depth"},
                 }[repeated_task.task_type].get(key)
                 if field_name:
                     initial[field_name] = value
@@ -205,17 +195,27 @@ def task_page(request: HttpRequest, task_id) -> HttpResponse:
     # Polling can then reveal the server-confirmed resume action without
     # having to create form controls dynamically in JavaScript.
     resume_form = ResumeForm()
-    resume_available = _can_resume(task) and task.status in Task.TERMINAL_STATUSES
+    resume_available = _can_resume(task) and task.status in Task.RESUMABLE_STATUSES
+    resume_reason = resume_unavailable_reason(task)
     task_json = {
         "id": str(task.id),
         "name": task.name,
         "task_type": task.task_type,
         "status": task.status,
+        "parameters": task.parameters,
+        "result": task.result,
+        "partial_result": task.partial_result,
+        "checkpoint": task.checkpoint,
+        "checkpoint_updated_at": task.checkpoint_updated_at.isoformat() if task.checkpoint_updated_at else None,
+        "error": task.error,
         "progress": task.progress,
         "time_limit_seconds": task.time_limit_seconds,
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
         "can_resume": resume_available,
+        "resume_reason": resume_reason,
+        "parent_task": str(task.parent_task_id) if task.parent_task_id else None,
+        "resumed_tasks": [str(child.id) for child in task.resumed_tasks.all()],
     }
     return render(
         request,
@@ -225,5 +225,22 @@ def task_page(request: HttpRequest, task_id) -> HttpResponse:
             "task_json": task_json,
             "resume_form": resume_form,
             "resume_available": resume_available,
+            "resume_reason": resume_reason,
+            "delete_available": task.status in Task.TERMINAL_STATUSES,
+            "resumed_tasks": task.resumed_tasks.all(),
         },
     )
+
+
+@active_login_required
+def task_delete_page(request: HttpRequest, task_id) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponse(status=405)
+    task = get_object_or_404(Task, owner=request.user, id=task_id)
+    try:
+        delete_task(task_id=str(task.id), owner=request.user)
+    except TaskDeletionError as exc:
+        from django.contrib import messages
+        messages.error(request, str(exc))
+        return redirect("task-page", task_id=task.id)
+    return redirect("task-list")

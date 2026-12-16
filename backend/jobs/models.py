@@ -28,6 +28,13 @@ class Task(models.Model):
             Status.TIMED_OUT,
         }
     )
+    RESUMABLE_STATUSES = frozenset(
+        {
+            Status.FAILED,
+            Status.INTERRUPTED,
+            Status.TIMED_OUT,
+        }
+    )
     ALLOWED_TRANSITIONS = {
         Status.QUEUED: frozenset({Status.RUNNING, Status.CANCELLED}),
         Status.RUNNING: frozenset(

@@ -14,10 +14,13 @@ from .models import Task, TaskFrame
 from .services import (
     TaskCancellationError,
     TaskCreationError,
+    TaskDeletionError,
     TaskLimitExceeded,
     TaskResumeError,
     cancel_queued_task,
     create_task,
+    delete_task,
+    resume_unavailable_reason,
     resume_task,
     validate_frame_interval,
     validate_time_limit,
@@ -33,6 +36,7 @@ def _authentication_required(request):
 def _serialize_task(task: Task) -> dict[str, Any]:
     computation = get_computation(task.task_type)
     can_resume = False
+    resume_reason = resume_unavailable_reason(task)
     if (
         computation is not None
         and computation.supports_resume
@@ -40,12 +44,8 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         and task.checkpoint is not None
         and computation.validate_checkpoint is not None
     ):
-        try:
-            computation.validate_checkpoint(task.parameters, task.checkpoint)
-        except ValueError:
-            pass
-        else:
-            can_resume = task.status in Task.TERMINAL_STATUSES
+        if resume_reason is None:
+            can_resume = task.status in Task.RESUMABLE_STATUSES
     return {
         "id": str(task.id),
         "name": task.name,
@@ -68,7 +68,9 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         "frame_count": task.frames.count(),
         "overtake_count": task.overtake_count,
         "parent_task": str(task.parent_task_id) if task.parent_task_id else None,
+        "resumed_tasks": [str(task_id) for task_id in task.resumed_tasks.values_list("id", flat=True)],
         "can_resume": can_resume,
+        "resume_reason": resume_reason,
         "created_at": task.created_at.isoformat(),
         "started_at": task.started_at.isoformat() if task.started_at else None,
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
@@ -292,3 +294,17 @@ def task_resume(request, task_id):
         {"id": str(resumed.id), "status": resumed.status, "parent_task": str(task.id)},
         status=201,
     )
+
+
+@require_http_methods(["POST"])
+def task_delete(request, task_id):
+    authentication_error = _authentication_required(request)
+    if authentication_error:
+        return authentication_error
+    try:
+        delete_task(task_id=str(task_id), owner=request.user)
+    except TaskDeletionError as exc:
+        if str(exc) == "Task not found.":
+            return JsonResponse({"error": "Task not found."}, status=404)
+        return JsonResponse({"error": str(exc)}, status=409)
+    return JsonResponse({"id": str(task_id), "deleted": True})

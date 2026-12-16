@@ -4,7 +4,7 @@
   <section class="card form-card auth-card">
   <p class="eyebrow">Вычислительный сервер</p>
   <h1>Вход</h1>
-  <form method="post" novalidate>
+  <form method="post" novalidate data-loading-submit data-loading-label="Вход…">
     {% csrf_token %}
     {% if form.non_field_errors %}<div class="error-list" role="alert">{{ form.non_field_errors }}</div>{% endif %}
     {% for field in form %}
